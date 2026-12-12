@@ -55,6 +55,7 @@ import json
 import os
 import random
 import re
+import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
@@ -66,29 +67,39 @@ DEFAULT_GROQ_MODELS = "openai/gpt-oss-120b"
 DEFAULT_GEMINI_MODELS = "gemini-3.5-flash-lite,gemini-3.8-flash,gemini-4-argon"
 # Modèles gratuits d'OpenRouter qui savent appeler des outils ; le routeur
 # `openrouter/free` sert de dernier recours (il choisit lui-même un gratuit).
+# On priorise les modèles explicitement marqués :free pour éviter les coûts.
+# Nemotron (NVIDIA) : plusieurs modèles gratuits très performants disponibles.
+# DeepSeek a été retiré : tous les besoins sont couverts par des modèles gratuits.
 DEFAULT_OPENROUTER_MODELS = (
-    "deepseek/deepseek-v4.1-flash-1017",
     "cohere/north-mini-code:free",
-    "openrouter/free",
-    # Mesuré à 15 s avec outils : dernier recours seulement.
     "recursive/flint-v1.0:free",
+    "nvidia/nemotron-3.5-lightning:free",   # Nouveau : gratuit, 1M contexte, rapide
+    "openrouter/free",                         # Dernier recours : routeur choisit un gratuit
+    # DeepSeek retiré : modèles gratuits disponibles à la place.
 )
 # ALLaM est servi par Groq mais possède son propre quota (les limites Groq sont
 # par modèle). C'est un 7B : filet de sécurité, pas un remplaçant de Qwen.
 DEFAULT_ALLAM_MODELS = "allam-2-7b"
+# Serveur llama.cpp local (llama-server). Filet de sécurité hors-ligne :
+# aucun quota, aucune clé, mais lent (~9 tok/s sur Pi 4).
+DEFAULT_LOCAL_MODELS = "local"
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+LOCAL_URL = os.getenv("LLM_LOCAL_URL",
+                      "http://127.0.0.1:8080/v1/chat/completions")
 
 # Délais avant de renoncer à réessayer le même modèle (seconde).
 RETRY_MAX = 2
 RETRY_MAX_WAIT = 20.0
 # Un modèle en cooldown est sauté pendant ce temps sans retenter (s).
 DEFAULT_COOLDOWN = 45.0
-# Modèle retiré (404) / paramètre refusé (400) : combien de temps l'écarter.
+# Modèle retiré (404) : combien de temps l'écarter.
 DEAD_MODEL_TTL = 6 * 3600.0
-BAD_REQUEST_TTL = 30 * 60.0
+# 400 inexpliqué (surcharge côté fournisseur) : simple pause, le modèle revient
+# vite. Avant, 30 min de ban transformaient un incident transitoire en panne.
+BAD_REQUEST_TTL = 3 * 60.0
 # 403 = politique / accès transitoire, pas une clé morte.
 POLICY_COOLDOWN = 900.0
 
@@ -101,6 +112,13 @@ TASK_ORDER: Dict[str, Tuple[str, ...]] = {
     "cheap": ("allam", "gemini", "groq", "openrouter"),
     "code": ("gemini", "groq", "openrouter", "allam"),
 }
+# LLM local (llama.cpp) : DÉSACTIVÉ par défaut — ~500 Mo de RAM et ~9 tok/s sur
+# un Pi 4, ce qui est trop lourd face aux offres gratuites du cloud.
+# Activer avec PIDOG_LOCAL_ENABLED=1 (le provider reste écrit, juste éteint).
+LOCAL_ENABLED = os.getenv("PIDOG_LOCAL_ENABLED", "0") == "1"
+if LOCAL_ENABLED:
+    TASK_ORDER = {task: (*order, "local")
+                  for task, order in TASK_ORDER.items()}
 DEFAULT_TASK = os.getenv("PIDOG_LLM_TASK", "agent").strip().lower() or "agent"
 # En voix, le 20b répond plus vite ; la réponse tient de toute façon en 180 s.
 TASK_GROQ_HEAD = {"voice": "openai/gpt-oss-20b"}
@@ -114,7 +132,65 @@ TASK_TIMEOUT: Dict[str, Tuple[float, float]] = {
     "gemini": (5.0, 30.0),
     "openrouter": (5.0, 45.0),
     "allam": (5.0, 20.0),
+    # Local : démarrage rapide si le serveur tourne (sinon on passe), mais
+    # génération lente (~9 tok/s sur Pi 4) donc lecture longue autorisée.
+    "local": (2.0, 180.0),
 }
+
+
+# ---------------------------------------------------------- serveur local -----
+# llama-server (llama.cpp) expose une API OpenAI-compatible. Le serveur n'est
+# pas laissé allumé : sur un Pi 4 2 Go il coûte ~500 Mo de RAM. Il est démarré
+# à la demande (llama_local.sh) puis arrêté après quelques minutes d'inactivité.
+_LOCAL_HEALTH = {"at": 0.0, "ok": False}
+LOCAL_SCRIPT = os.getenv("PIDOG_LLAMA_SCRIPT",
+                         "/home/mdelsinne/pidog/bin/llama_local.sh")
+
+
+def _local_base() -> str:
+    return LOCAL_URL.rsplit("/v1/", 1)[0]
+
+
+def _local_health() -> bool:
+    """Le serveur llama.cpp répond-il ? (résultat mis en cache 15 s)"""
+    now = time.time()
+    if now - _LOCAL_HEALTH["at"] < 15.0:
+        return bool(_LOCAL_HEALTH["ok"])
+    ok = False
+    try:
+        response = requests.get(_local_base() + "/health", timeout=(1.0, 2.0))
+        ok = response.status_code == 200 and '"ok"' in response.text
+    except Exception:
+        ok = False
+    _LOCAL_HEALTH["at"] = now
+    _LOCAL_HEALTH["ok"] = ok
+    return ok
+
+
+def _ensure_local() -> bool:
+    """Démarre le serveur local à la demande, puis confirme qu'il répond."""
+    if _local_health():
+        return True
+    if os.getenv("PIDOG_LLAMA_AUTOSTART", "1") == "0":
+        return False
+    if not os.path.exists(LOCAL_SCRIPT):
+        return False
+    try:
+        subprocess.run(["bash", LOCAL_SCRIPT, "start"], timeout=60,
+                       capture_output=True, text=True)
+    except Exception:
+        return False
+    _LOCAL_HEALTH["at"] = 0.0            # force une nouvelle mesure
+    return _local_health()
+
+
+def _touch_local() -> None:
+    """Repousse l'arrêt automatique du serveur local."""
+    try:
+        subprocess.run(["bash", LOCAL_SCRIPT, "touch"], timeout=5,
+                       capture_output=True)
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
@@ -142,6 +218,10 @@ class Target:
         return None
 
     def available(self) -> bool:
+        if self.provider == "local":
+            # Nécessite PIDOG_LOCAL_ENABLED=1 ; sinon le provider est ignoré
+            # (voir TASK_ORDER) et le serveur llama.cpp reste éteint.
+            return LOCAL_ENABLED
         return self.api_key() is not None
 
     def missing_key_hint(self) -> str:
@@ -213,6 +293,12 @@ def _targets(provider: str, models: Iterable[str]) -> List[Target]:
         return [Target("allam", m, GROQ_URL, ("GROQ_KEY",),
                        supports_tools=_supports_tools("allam", m), timeout=timeout)
                 for m in models]
+    if provider == "local":
+        # Aucune clé : la disponibilité se juge à la réponse du serveur.
+        return [Target("local", m, LOCAL_URL, (),
+                       supports_tools=_supports_tools("local", m),
+                       timeout=timeout)
+                for m in models]
     raise ValueError(f"fournisseur inconnu : {provider}")
 
 
@@ -254,11 +340,12 @@ def chain(model: Optional[str] = None,
     gemini_models = _env_list("LLM_GEMINI_MODELS", DEFAULT_GEMINI_MODELS)
     allam_models = _env_list("LLM_ALLAM_MODELS", DEFAULT_ALLAM_MODELS)
     openrouter_models = _env_list("LLM_OPENROUTER_MODELS", DEFAULT_OPENROUTER_MODELS)
+    local_models = _env_list("LLM_LOCAL_MODELS", DEFAULT_LOCAL_MODELS)
 
     forced: Optional[str] = None
     if model:
         head, _, tail = model.partition("/")
-        if head.lower() in ("groq", "gemini", "allam", "openrouter") and tail:
+        if head.lower() in ("groq", "gemini", "allam", "openrouter", "local") and tail:
             forced = head.lower()
             model = tail
             if forced == "groq":
@@ -267,6 +354,8 @@ def chain(model: Optional[str] = None,
                 gemini_models = [model, *[m for m in gemini_models if m != model]]
             elif forced == "allam":
                 allam_models = [model, *[m for m in allam_models if m != model]]
+            elif forced == "local":
+                local_models = [model, *[m for m in local_models if m != model]]
             else:
                 openrouter_models = [model, *[m for m in openrouter_models if m != model]]
         elif _env_list("LLM_ALLOW_MODEL_OVERRIDE", "1") not in ("", "0", "false"):
@@ -278,6 +367,7 @@ def chain(model: Optional[str] = None,
         "gemini": gemini_models,
         "allam": allam_models,
         "openrouter": openrouter_models,
+        "local": local_models,
     }
     if forced in order:
         order = [forced, *[p for p in order if p != forced]]
@@ -523,6 +613,13 @@ def _attempt(target: Target, messages, max_tokens: float, temperature: float,
     stripped = False       # 400 : sans params exotiques
     tools_dropped = False  # 400 : sans outils
 
+    # Serveur local : on le démarre au premier besoin (il s'arrête tout seul
+    # après inactivité). S'il ne démarre pas, on l'abandonne sans insister.
+    if target.provider == "local":
+        if not _ensure_local():
+            return None, (f"{target.label} : serveur llama.cpp indisponible "
+                          "(démarrage impossible)"), events
+
     while True:
         timeout = _timeouts(target, deadline)
         if timeout is None:
@@ -571,22 +668,47 @@ def _attempt(target: Target, messages, max_tokens: float, temperature: float,
             return None, f"{target.label} : HTTP {code} {body}", events
 
         if verdict == "model":
-            if code == 400 and not stripped:
+            low = (body or "").lower()
+            flat = " ".join((body or "").split())[:400]
+            try:
+                with open("/tmp/pidog_400.json", "w", encoding="utf-8") as fh:
+                    json.dump({"target": target.label, "body": body,
+                               "payload": payload}, fh, ensure_ascii=False,
+                              indent=1)
+            except Exception:
+                pass
+            # On ne réagit QUE si l'erreur parle vraiment d'un paramètre ou des
+            # outils. Un 400 inexpliqué (surcharge côté fournisseur) ne doit
+            # pas faire bannir un bon modèle 30 minutes ni le déclarer
+            # « sans outils » — c'est ce qui écartait Gemini à tort.
+            param_words = ("invalid", "unsupported", "unknown", "unrecognized",
+                           "not supported", "extra", "unexpected", "must be",
+                           "malformed", "cannot", "parameter", "schema")
+            tool_words = ("tool", "function")
+            if (code == 400 and not stripped
+                    and (any(w in low for w in param_words)
+                         or any(w in low for w in tool_words))):
                 stripped = True
                 events.append(f"{target.label} : paramètre refusé — "
-                              f"relance sans options")
+                              f"relance sans options :: {flat}")
                 continue
-            if code == 400 and tools and not tools_dropped:
+            if (code == 400 and tools and not tools_dropped
+                    and any(w in low for w in tool_words)):
                 tools_dropped = True
                 tools = None
                 _no_tool_labels.add(target.label)
                 events.append(f"{target.label} ne gère pas les outils — "
                               f"réponse sans action possible")
                 continue
-            ttl = DEAD_MODEL_TTL if code == 404 else BAD_REQUEST_TTL
-            _mark_dead(target, ttl, f"HTTP {code}")
-            events.append(f"{target.label} écarté {int(ttl // 60)} min "
-                          f"(HTTP {code})")
+            if code == 404:
+                _mark_dead(target, DEAD_MODEL_TTL, f"HTTP {code} {body[:80]}")
+                events.append(f"{target.label} écarté "
+                              f"{int(DEAD_MODEL_TTL // 60)} min (HTTP 404)")
+                return None, f"{target.label} : HTTP {code} {body}", events
+            # 400 inexpliqué : pause courte seulement.
+            _set_cooldown(target, BAD_REQUEST_TTL)
+            events.append(f"{target.label} : HTTP {code} — pause "
+                          f"{int(BAD_REQUEST_TTL)} s :: {flat}")
             return None, f"{target.label} : HTTP {code} {body}", events
 
         if verdict == "server" and server_retries < 1:
@@ -673,8 +795,24 @@ def stream(messages, model: Optional[str] = None, tools=None,
 
 
 def _stream_body(response, target: Target) -> Iterator[tuple]:
-    calls: Dict[int, Dict[str, str]] = {}
+    # Accumulation des appels d'outils. Le piège : certains fournisseurs
+    # (Groq/gpt-oss) n'envoient pas de champ `index`. Avec un simple
+    # `setdefault(index or 0)`, DEUX appels distincts fusionnaient en un seul
+    # (« robot_actionrobot_action » avec les arguments concaténés), ce qui
+    # corrompait ensuite la conversation pour le fournisseur suivant.
+    calls: Dict[Any, Dict[str, str]] = {}
+    order: List[Any] = []
+    last_key: Any = None
+    auto_index = 0
     finish_reason = None
+
+    def new_slot(key):
+        nonlocal last_key
+        calls[key] = {"id": "", "name": "", "arguments": "", "extra": None}
+        order.append(key)
+        last_key = key
+        return calls[key]
+
     try:
         for raw in response.iter_lines():
             if not raw or not raw.startswith(b"data: "):
@@ -700,13 +838,34 @@ def _stream_body(response, target: Target) -> Iterator[tuple]:
             if delta.get("content"):
                 yield ("text", delta["content"])
             for call in delta.get("tool_calls") or []:
-                slot = calls.setdefault(call.get("index", 0),
-                                        {"id": "", "name": "", "arguments": ""})
+                function = call.get("function") or {}
+                key = call.get("index")
+                if key is None:
+                    # Pas d'index : on identifie par `id`, sinon on ouvre un
+                    # nouveau créneau dès qu'un nom arrive sur un créneau déjà
+                    # nommé ; sinon on complète le dernier créneau.
+                    if call.get("id"):
+                        key = call["id"]
+                    elif function.get("name"):
+                        if last_key is None or calls[last_key]["name"]:
+                            auto_index += 1
+                            key = f"auto{auto_index}"
+                        else:
+                            key = last_key
+                    else:
+                        key = last_key if last_key is not None else "auto1"
+                slot = calls[key] if key in calls else new_slot(key)
+                last_key = key
                 if call.get("id"):
                     slot["id"] = call["id"]
-                function = call.get("function") or {}
-                if function.get("name"):
-                    slot["name"] += function["name"]
+                # Gemini joint une signature de raisonnement aux appels de
+                # fonction ; il la RÉCLAME quand on renvoie l'historique. On la
+                # conserve donc telle quelle pour la restituer.
+                if call.get("extra_content"):
+                    slot["extra"] = call["extra_content"]
+                name = function.get("name")
+                if name and name not in slot["name"]:
+                    slot["name"] += name
                 if function.get("arguments"):
                     slot["arguments"] += function["arguments"]
     except Exception as exc:
@@ -719,7 +878,7 @@ def _stream_body(response, target: Target) -> Iterator[tuple]:
             pass
 
     if calls:
-        yield ("tool_calls", [calls[i] for i in sorted(calls)])
+        yield ("tool_calls", [calls[key] for key in order])
     yield ("finish", finish_reason)
 
 

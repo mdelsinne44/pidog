@@ -18,7 +18,8 @@ Design :
     recognizers (wake + commande) : léger et réactif sur Pi4.
   * Robustesse Bluetooth : parec relancé automatiquement si le flux meurt.
 
-Usage :  python3 agent_stream.py            (ou `systemctl start pidog-agent-stream`)
+Usage :  python3 agent_stream.py            (normalement lancé par `pidog start --stream`,
+                                             lui-même déclenché par le double clap)
 """
 import sys
 sys.path.append("/home/mdelsinne")  # robot_guardian.py (hors repo)
@@ -41,7 +42,9 @@ except Exception as _guardian_error:
 import asyncio
 import json
 import os
+import random
 import re
+import shutil
 import subprocess
 import time
 from collections import deque
@@ -89,14 +92,10 @@ def _reset_pidog_on_exit():
         if not is_ready():
             return
         dog = get_pidog()
-        dog.do_action("sit")
-        dog.head_move([[0, 0, 0]], immediately=True, speed=1)
-        try:
-            dog.stable()
-        except Exception:
-            pass
+        # Pas de changement de posture ici : main() couche déjà le chien, et
+        # un « sit » à la sortie le relevait juste avant le sommeil profond.
         dog.rgb_strip.set_mode(style="listen", color="black", brightness=0)
-        print("[atexit] PiDog réinitialisé couché. Mic coupé.", flush=True)
+        print("[atexit] LED éteinte. Mic coupé.", flush=True)
     except Exception:
         pass
 
@@ -156,7 +155,8 @@ CITY = os.getenv("PIDOG_CITY", "Nantes")
 # arrêter un service). Un seul aller-retour suffit pour répondre à l'oral.
 VOICE_TOOL_NAMES = {name.strip() for name in os.getenv(
     "PIDOG_VOICE_TOOLS",
-    "robot_state,memory_search,sys_info,sys_services,weather,self_info",
+    "robot_state,memory_search,sys_info,sys_services,weather,self_info,"
+    "robot_vision,robot_faces",
 ).split(",") if name.strip()}
 VOICE_TOOLS = [t for t in tools.TOOLS
                if t["function"]["name"] in VOICE_TOOL_NAMES]
@@ -175,10 +175,15 @@ if not os.path.exists(VOICE_JSON):
 VOSK_MODEL_DIR = os.getenv(
     "VOSK_MODEL_DIR", os.path.join(BASE, "vosk-model-small-fr-0.22"))
 
-# Audio JBL (HFP : la JBL est à la fois sortie et entrée)
-JBL_ADDR = "04_FE_A1_8F_3C_A2"
+# Audio JBL (HFP : la Flip 4 est à la fois sortie et entrée).
+# PipeWire expose bluez_output.<MAC>.N / bluez_input.<MAC>.N ; PulseAudio
+# classique expose bluez_sink.<MAC>.handsfree_head_unit. Les vrais noms sont
+# résolus au démarrage par refresh_bt_names() : ne pas les coder en dur.
+JBL_ADDR = os.getenv("PIDOG_FLIP_ADDR", "04:FE:A1:8F:3C:A2").replace(":", "_")
 JBL_SINK = f"bluez_sink.{JBL_ADDR}.handsfree_head_unit"
 JBL_SOURCE = f"bluez_source.{JBL_ADDR}.handsfree_head_unit"
+JBL_PROFILES = ("headset-head-unit", "handsfree_head_unit",
+                "headset-head-unit-cvsd", "headset_head_unit")
 
 RATE = 8000  # JBL HFP (micro + sortie) en 8 kHz mono
 CHUNK_BYTES = 2000          # 250 ms en s16le mono — plus réactif pour Vosk endpointing
@@ -189,6 +194,51 @@ WAKE_RESET_SEC = 8.0        # reset périodique du recognizer de veille
 LISTEN_TIMEOUT_SEC = 8.0    # max pour formuler une commande après réveil
 CONVERSATION_TIMEOUT_SEC = 12.0  # temps pour enchaîner sans redire « PiDog »
 CONVERSATION_SETTLE_SEC = 0.45   # laisse retomber l'écho du HP avant d'écouter
+# Réponse au wake word (« Oui ? », « Je t'écoute. ») avant d'écouter la
+# commande. Phrases pré-synthétisées au démarrage : réponse instantanée.
+WAKE_ACK = os.getenv("PIDOG_WAKE_ACK", "1").strip().lower() not in (
+    "0", "false", "no", "off")
+WAKE_ACK_PHRASES = tuple(
+    p.strip() for p in os.getenv(
+        "PIDOG_WAKE_ACK_PHRASES",
+        "Oui ?|Je t'écoute."
+        # Clins d'œil Warcraft / WoW (le péon).
+        "|Encore du travail ?|Quelque chose à faire ?|Prêt à travailler."
+        "|Zog zog ?|Quoi encore ?"
+        # Le prêtre d'Age of Empires.
+        "|Wololo ?").split("|") if p.strip())
+WAKE_ACK_MAX_SEC = 6.0      # garde-fou si le TTS ne répond pas
+# Clap quand il est éveillé : le daemon tourne la tête vers le son et publie
+# l'événement ; si la caméra reconnaît la personne, il la salue par son
+# prénom (avec son caractère), puis écoute directement, comme après « PiDog ».
+FACE_GREET = os.getenv("PIDOG_FACE_GREET", "1").strip().lower() not in (
+    "0", "false", "no", "off")
+FACE_EVENT_FILE = os.getenv("PIDOG_EAR_EVENT_FILE", "/tmp/pidog-ear-event.json")
+FACE_GREET_COOLDOWN = float(os.getenv("PIDOG_FACE_GREET_COOLDOWN", "20"))
+FACE_SHOT_DELAY = 1.0       # la tête finit de tourner avant la photo
+FACE_GREET_PHRASES = tuple(
+    p.strip() for p in os.getenv(
+        "PIDOG_FACE_GREET_PHRASES",
+        "Oui, {name} ?"
+        "|Que puis-je pour toi, {name} ?"
+        "|Ah, {name}. Je t'écoute."
+        "|{name}. Tu m'as sonné ?"
+        "|Applaudir pour appeler son chien, {name}. Audacieux. Je t'écoute."
+        "|Tiens, {name}. Que me vaut l'honneur ?"
+        "|Présent, {name}. Enfin, techniquement, toujours présent."
+        "|Je suis tout ouïe, {name}. Enfin, tout micro."
+        # Clins d'œil Warcraft / WoW (le péon, le paysan).
+        "|Encore du travail, {name} ?"
+        "|Quelque chose à faire, {name} ?"
+        "|Prêt à travailler, {name}."
+        "|Zog zog. Je t'écoute, {name}."
+        "|Travail, travail. Oui, {name} ?"
+        "|Quoi encore, {name} ?"
+        "|À tes ordres, mon seigneur {name}."
+        # Le prêtre d'Age of Empires.
+        "|Wololo. Te voilà converti, {name}."
+        "|Wololo, {name}. Tu es des nôtres, maintenant."
+    ).split("|") if p.strip())
 MAX_TTS_SENTENCES = 6       # garde-fou anti-réponse interminable
 WATCHDOG_SEC = 30
 
@@ -207,6 +257,10 @@ _CLOSING_RE = re.compile(
 
 def _is_closing(text: str) -> bool:
     return bool(_CLOSING_RE.search(text or ""))
+
+
+class GracefulStop(Exception):
+    """Arrêt volontaire du pipeline (micro BT absent, pas une erreur)."""
 
 try:
     from pidog_prompt import voice_prompt
@@ -310,6 +364,17 @@ def led(color: str, brightness: int = 1):
         pass
 
 
+def ears(enabled: bool):
+    """Suspend/relance le suivi des sons par le daemon (non bloquant si absent)."""
+    dog = _lazy_d()
+    if dog is None:
+        return
+    try:
+        dog.ears(enabled)
+    except Exception:
+        pass
+
+
 def dog_action(action: str):
     """Blocant (I2C) : toujours appeler via asyncio.to_thread()."""
     dog = _lazy_d()
@@ -405,7 +470,11 @@ def split_emotion_tags(buf: str):
 
 
 def _emotion_moves(name: str):
-    """Séquence de mouvements (bloquant : appelé dans un thread)."""
+    """Séquence de mouvements (bloquant : appelé dans un thread).
+
+    Tête, queue, LED et son uniquement : une émotion ne change JAMAIS la
+    posture (assis/debout/couché) — seul un ordre explicite le fait.
+    """
     dog = _lazy_d()
     if dog is None:
         return
@@ -433,27 +502,23 @@ def _emotion_moves(name: str):
     try:
         if name == "JOIE":
             led("green")
-            dog.do_action("stand", speed=35)
             head(pitch=18, speed=45)
             wag(3, 38)
             sound("r2d2_happy_1")
         elif name == "EXCITE":
             led("yellow")
-            dog.do_action("stand", speed=60)
             head(yaw=15, pitch=22, speed=60)
             wag(5, 45, 0.11)
             head(yaw=-15, pitch=22, speed=60)
             sound("r2d2_beep_2")
         elif name == "TRISTE":
             led("blue")
-            dog.do_action("lie", speed=25)
             head(pitch=-25, speed=18)
             tail(-25, speed=18)
             time.sleep(0.4)
             sound("r2d2_sad_1")
         elif name == "COLERE":
             led("red")
-            dog.do_action("stand", speed=50)
             head(pitch=-20, speed=50)
             tail(-35, speed=60)
             sound("growl_1")
@@ -472,7 +537,6 @@ def _emotion_moves(name: str):
             sound("r2d2_question_1")
         elif name == "FATIGUE":
             led("blue", 0.4)
-            dog.do_action("lie", speed=18)
             head(pitch=-20, speed=12)
             tail(-20, speed=12)
             time.sleep(0.3)
@@ -579,11 +643,63 @@ def hard_reset_audio():
     time.sleep(0.5)
 
 
+def _pactl_nodes(kind: str, prefixes: tuple[str, ...]) -> list[str]:
+    """Nœuds PulseAudio/PipeWire de la Flip 4 (sinks ou sources)."""
+    try:
+        out = subprocess.run(["pactl", "list", "short", kind],
+                             capture_output=True, text=True,
+                             timeout=3).stdout
+    except Exception:
+        return []
+    found = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        name = parts[1]
+        for prefix in prefixes:
+            if name.startswith(f"{prefix}.{JBL_ADDR}"):
+                found.append(name)
+                break
+    # Un nœud HFP explicite est prioritaire s'il y en a plusieurs.
+    found.sort(key=lambda n: 0 if ("handsfree" in n or "headset" in n) else 1)
+    return found
+
+
+def refresh_bt_names() -> bool:
+    """Résout les vrais noms du sink/source de la Flip 4.
+
+    PipeWire : bluez_output.<MAC>.N / bluez_input.<MAC>.N
+    PulseAudio : bluez_sink.<MAC>.handsfree_head_unit / bluez_source.*
+    Met à jour JBL_SINK / JBL_SOURCE (globaux) et dit si le sink existe.
+    """
+    global JBL_SINK, JBL_SOURCE
+    sinks = _pactl_nodes("sinks", ("bluez_output", "bluez_sink"))
+    sources = _pactl_nodes("sources", ("bluez_input", "bluez_source"))
+    if sinks:
+        JBL_SINK = sinks[0]
+    if sources:
+        JBL_SOURCE = sources[0]
+    return bool(sinks)
+
+
+def _set_card_profile(card: str, profiles: tuple[str, ...]) -> bool:
+    for profile in profiles:
+        try:
+            res = subprocess.run(["pactl", "set-card-profile", card, profile],
+                                 capture_output=True, timeout=4)
+            if res.returncode == 0:
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def ensure_bt_profiles() -> None:
-    """Profils BT imposés : Flip4 → HFP (mic), toute autre carte BT → A2DP.
+    """Profils BT imposés : Flip 4 → HFP (mic), toute autre carte BT → A2DP.
 
     Idempotent : appelé au démarrage puis à chaque retry de la source, car
-    PulseAudio peut basculer la carte en a2dp_sink au reconnexion BT.
+    le gestionnaire audio peut rebasculer la carte en A2DP à la reconnexion.
     """
     try:
         out = subprocess.run(["pactl", "list", "short", "cards"],
@@ -595,16 +711,14 @@ def ensure_bt_profiles() -> None:
         parts = line.split()
         if len(parts) < 2 or not parts[1].startswith("bluez_card."):
             continue
-        want = "handsfree_head_unit" if parts[1] == jbl else "a2dp_sink"
-        try:
-            subprocess.run(["pactl", "set-card-profile", parts[1], want],
-                           capture_output=True, timeout=3)
-        except Exception:
-            pass
+        if parts[1] == jbl:
+            _set_card_profile(parts[1], JBL_PROFILES)
+        else:
+            _set_card_profile(parts[1], ("a2dp-sink", "a2dp_sink"))
 
 
 def setup_audio_route() -> str:
-    """Force la JBL en HFP (mic + haut-parleur). Retourne la source retenue."""
+    """Force la Flip 4 en HFP (mic + haut-parleur). Retourne la source retenue."""
     # Attendre que la carte BT apparaisse (reconnect après reboot)
     for _ in range(30):
         try:
@@ -616,23 +730,27 @@ def setup_audio_route() -> str:
             pass
         time.sleep(1)
     try:
-        # Applique le profile même si la carte semble absente temporairement
-        # (les profils BT : Flip4 → HFP, le reste → A2DP)
+        # Applique le profil même si la carte semble absente temporairement
+        # (Flip 4 → HFP, le reste → A2DP).
         ensure_bt_profiles()
         time.sleep(1.5)
+        refresh_bt_names()
         subprocess.run(["pactl", "set-default-sink", JBL_SINK],
                        capture_output=True)
         subprocess.run(["pactl", "set-default-source", JBL_SOURCE],
                        capture_output=True)
-        # Vérifie après coup que la source est bien définie
-        result = subprocess.run(["pactl", "get-default-source"],
-                                capture_output=True, text=True, timeout=5).stdout.strip()
-        if result == JBL_SOURCE:
-            print("Audio : JBL en HFP (mic + sortie).", flush=True)
+        # Vérifie après coup que la source existe vraiment.
+        sources = subprocess.run(["pactl", "list", "short", "sources"],
+                                 capture_output=True, text=True,
+                                 timeout=5).stdout
+        if JBL_SOURCE in sources:
+            print("Audio : Flip 4 en HFP (mic + sortie).", flush=True)
             return JBL_SOURCE
-        print(f"JBL absente ou source non définie ({result}) → source par défaut.", flush=True)
+        print(f"Flip 4 absente ou source introuvable ({JBL_SOURCE}) "
+              "→ source par défaut.", flush=True)
     except Exception as e:
         print("Audio routing:", e, flush=True)
+    refresh_bt_names()
     try:
         return subprocess.run(["pactl", "get-default-source"],
                               capture_output=True, text=True,
@@ -643,6 +761,8 @@ def setup_audio_route() -> str:
 
 async def wait_for_source(source: str, timeout: float = 30.0) -> bool:
     """Attend que la source PulseAudio existe et soit RUNNING."""
+    if not source:
+        return False
     for _ in range(int(timeout / 1)):
         try:
             result = subprocess.run(
@@ -722,6 +842,8 @@ async def playback_worker():
     global SPEAKING, pending_audio
     while True:
         path = await audio_queue.get()
+        if not SPEAKING:
+            ears(False)  # sa propre voix ne doit pas lui faire tourner la tête
         SPEAKING = True
         speak_led()
         try:
@@ -738,6 +860,180 @@ async def playback_worker():
             SPEAKING = pending_audio > 0 or not tts_queue.empty()
             if not SPEAKING:
                 mood_led()
+                ears(True)
+
+
+_ACK_WAVS: dict = {}
+
+# --- Répliques audio (vraies voix, ex. le péon orc de Warcraft) -------------
+# Un fichier de sounds/clips/ remplace les premiers mots d'une réponse au
+# wake word ou d'un salut : « zog-zog.mp3 » -> « Zog zog. Je t'écoute,
+# Martin. » = la réplique, puis Piper dit « Je t'écoute, Martin. ».
+# Les fichiers sont fournis par l'utilisateur (jamais committés).
+CLIPS_DIR = os.getenv("PIDOG_CLIPS_DIR", os.path.join(_REPO_ROOT, "sounds", "clips"))
+CLIP_EXTS = (".wav", ".mp3", ".ogg", ".flac", ".m4a", ".opus")
+_CLIPS: dict = {}           # slug -> wav préparé (mono, volume harmonisé)
+
+
+def _slug(text: str) -> str:
+    import unicodedata
+    text = unicodedata.normalize("NFKD", str(text))
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def prepare_clips():
+    """Convertit les répliques en wav au volume de Piper (bloquant)."""
+    try:
+        names = sorted(os.listdir(CLIPS_DIR))
+    except OSError:
+        return
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        if ext.lower() not in CLIP_EXTS:
+            continue
+        slug = _slug(stem)
+        out = f"/tmp/pidog_clip_{os.getpid()}_{slug}.wav"
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i",
+                 os.path.join(CLIPS_DIR, name), "-ac", "1", "-ar", "22050",
+                 "-af", "loudnorm=I=-18:TP=-2", out],
+                capture_output=True, text=True, timeout=30)
+            if proc.returncode == 0 and os.path.exists(out):
+                _CLIPS[slug] = out
+            else:
+                print(f"Réplique {name} : {proc.stderr.strip()[-200:]}", flush=True)
+        except Exception as e:
+            print(f"Réplique {name} : {e}", flush=True)
+    if _CLIPS:
+        print(f"Répliques audio prêtes : {sorted(_CLIPS)}", flush=True)
+
+
+def split_clip(text: str):
+    """(wav de la réplique | None, reste à dire avec Piper)."""
+    if not _CLIPS:
+        return None, text
+    m = re.match(r"\s*([^,.?!…]+)[,.?!…]*\s*(.*)$", text, re.S)
+    if not m:
+        return None, text
+    clip = _CLIPS.get(_slug(m.group(1)))
+    if not clip:
+        return None, text
+    return clip, m.group(2).strip()
+
+
+def _queue_wav_copy(src: str) -> None:
+    """Met une copie en file (playback_worker supprime le fichier lu)."""
+    global pending_audio
+    dst = f"/tmp/pidog_tts_{os.getpid()}_q_{time.time_ns()}.wav"
+    shutil.copyfile(src, dst)
+    pending_audio += 1
+    audio_queue.put_nowait(dst)
+
+
+def queue_phrase(text: str, cache: Optional[dict] = None) -> None:
+    """Réplique audio éventuelle, puis le reste avec Piper (pré-synthétisé
+    si ``cache`` le contient), dans l'ordre et sans attendre."""
+    clip, rest = split_clip(text)
+    if clip:
+        _queue_wav_copy(clip)
+    if rest and re.search(r"\w", rest):
+        cached = (cache or {}).get(rest)
+        if cached and os.path.exists(cached):
+            _queue_wav_copy(cached)
+        else:
+            tts_queue.put_nowait(rest)
+
+
+def prepare_wake_ack():
+    """Pré-synthétise les réponses au wake word (bloquant → to_thread)."""
+    if not WAKE_ACK:
+        return
+    for i, text in enumerate(WAKE_ACK_PHRASES):
+        clip, rest = split_clip(text)
+        spoken = rest if clip else text      # la réplique remplace le début
+        if not spoken or not re.search(r"\w", spoken):
+            continue
+        out = f"/tmp/pidog_ack_{os.getpid()}_{i}.wav"
+        try:
+            piper_synth(spoken, out, 0.9)
+            if os.path.exists(out):
+                _ACK_WAVS[spoken] = out
+        except Exception as e:
+            print(f"Ack « {spoken} » : {e}", flush=True)
+    print(f"Réponses au wake word prêtes : {list(WAKE_ACK_PHRASES)}", flush=True)
+
+
+def queue_wake_ack() -> bool:
+    """Met « Oui ? » / « Je t'écoute. » en file, sans attendre (non bloquant).
+
+    Retourne False si rien n'a pu être mis en file.
+    """
+    if not WAKE_ACK_PHRASES:
+        return False
+    text = random.choice(WAKE_ACK_PHRASES)
+    try:
+        queue_phrase(text, _ACK_WAVS)
+        print(f"  [TTS] {text}", flush=True)
+        return True
+    except Exception as e:
+        print(f"Ack : {e}", flush=True)
+        return False
+
+
+_face_last_phrase = None
+
+
+def warm_faces() -> None:
+    """Charge les modèles visage au démarrage (sinon ≈ 3,5 s au 1er clap)."""
+    if not FACE_GREET:
+        return
+    try:
+        import faces
+        faces._ensure_detector()
+        faces._ensure_recognizer()
+        print(f"Reconnaissance faciale prête ({len(faces.persons())} personne(s))",
+              flush=True)
+    except Exception as e:
+        print(f"Reconnaissance faciale indisponible : {e}", flush=True)
+
+
+def identify_face() -> Optional[str]:
+    """Photo + reconnaissance locale. Prénom connu le plus proche, ou None."""
+    try:
+        import faces
+        result = faces.who(require_robot=False)
+    except Exception as e:
+        print(f"  [VISAGE] {e}", flush=True)
+        return None
+    if not result.get("ok"):
+        print(f"  [VISAGE] {result.get('error', 'échec')}", flush=True)
+        return None
+    known = [f for f in result.get("faces", []) if f.get("known") and f.get("name")]
+    if not known:
+        print(f"  [VISAGE] {result.get('count', 0)} visage(s), personne de connu",
+              flush=True)
+        return None
+    # Le plus grand visage = le plus proche du chien.
+    best = max(known, key=lambda f: (f.get("box") or [0, 0, 0, 0])[2]
+               * (f.get("box") or [0, 0, 0, 0])[3])
+    name = str(best["name"]).strip()
+    print(f"  [VISAGE] {name} reconnu (score {best.get('score')})", flush=True)
+    return name[:1].upper() + name[1:]
+
+
+def face_greet_phrase(name: str) -> str:
+    global _face_last_phrase
+    choices = [p for p in FACE_GREET_PHRASES if p != _face_last_phrase] \
+        or list(FACE_GREET_PHRASES) or ["Oui, {name} ?"]
+    _face_last_phrase = random.choice(choices)
+    return _face_last_phrase.replace("{name}", name)
+
+
+def audio_idle() -> bool:
+    return (not SPEAKING and pending_audio == 0
+            and tts_queue.empty() and audio_queue.empty())
 
 
 async def say(text: str):
@@ -1093,7 +1389,6 @@ async def handle_utterance(text: str, followup: bool = False):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             print("Radio:", e, flush=True)
-        spawn(asyncio.to_thread(dog_action, "stand"))
         led("green")
         await say(f"{station[0]} en route.")
         return
@@ -1165,7 +1460,18 @@ class MicPipeline:
         self.followup = False          # écoute enchaînée (sans wake word)
         self.followup_pending = False  # à rouvrir dès que le HP se tient
         self.followup_ready_at = 0.0
+        self.ack_pending = False       # « Oui ? » en cours avant l'écoute
+        self.ack_deadline = 0.0
+        self.ack_settle_at = None
         self.last_partial_log = 0.0
+        # Salut par le prénom après un clap (voir face_step).
+        try:
+            self.face_seen_mtime = os.stat(FACE_EVENT_FILE).st_mtime
+        except OSError:
+            self.face_seen_mtime = 0.0
+        self.face_task = None
+        self.face_greeting = None      # (prénom, heure où parler)
+        self.face_last_greet = 0.0
         self.wake_reset_at = time.time()
         self._silence_start = None     # pour endpointing par silence
         self._has_speech = False      # indique si du son a été détecté
@@ -1184,12 +1490,14 @@ class MicPipeline:
                 if not await wait_for_source(self.source, timeout=5):
                     missing_count += 1
                     # PulseAudio a peut-être rebasculé la Flip4 en A2DP au
-                    # reconnexion BT → on réimpose Flip4=HFP / autres=A2DP.
+                    # reconnexion BT → on réimpose Flip4=HFP / autres=A2DP,
+                    # puis on relit les vrais noms de nœuds.
                     ensure_bt_profiles()
+                    refresh_bt_names()
                     print(f"Source BT pas prête ({missing_count}/5)…", flush=True)
                     if missing_count >= 5:
                         print("JBL / micro indisponible après plusieurs essais — arrêt propre du service agent (pas de boucle).", flush=True)
-                        sys.exit(0)
+                        raise GracefulStop()
                     await asyncio.sleep(3)
                     continue
                 missing_count = 0
@@ -1238,7 +1546,7 @@ class MicPipeline:
         if ("pi" in partial and any(d in partial for d in ("dog", "dogue"))) or "pidog" in partial:
             print(f"★ RÉVEIL partiel ({partial})", flush=True)
             self.wake_rec.Reset()
-            self.enter_listen()
+            self.on_wake_word()
             return
         if self.wake_rec.AcceptWaveform(data):
             word = json.loads(self.wake_rec.Result()).get("text", json.loads(self.wake_rec.Result()).get("partial", "")).strip().lower()
@@ -1246,9 +1554,120 @@ class MicPipeline:
             if ("pi" in word and any(d in word for d in ("dog", "dogue"))) or "pidog" in word:
                 print(f"★ RÉVEIL ({word})", flush=True)
                 self.wake_rec.Reset()
-                self.enter_listen()
+                self.on_wake_word()
             else:
                 self.wake_rec.Reset()
+
+    def on_wake_word(self):
+        """« PiDog » : LED + « Oui ? » / « Je t'écoute. », puis écoute.
+
+        Aucun mouvement : le chien garde sa posture (assis, ou couché s'il
+        faisait la sieste). La LED (appel au daemon) compte comme une
+        interaction et repousse la sieste suivante.
+        """
+        global last_activity
+        last_activity = time.time()
+        if not WAKE_ACK:
+            self.enter_listen()
+            return
+        # LED d'écoute (et tête relevée s'il faisait la sieste — il reste couché).
+        dog = _lazy_d()
+        try:
+            if dog is None:
+                raise RuntimeError("robot absent")
+            dog.listen()
+        except Exception:
+            led("magenta")
+        if not queue_wake_ack():
+            self.enter_listen()
+            return
+        self.ack_pending = True
+        self.ack_deadline = time.time() + WAKE_ACK_MAX_SEC
+        self.ack_settle_at = None
+
+    # -- clap : salut par le prénom si la caméra reconnaît la personne --
+    def face_step(self):
+        """Appelé en veille : surveille l'événement « tourné vers un son »."""
+        if not FACE_GREET:
+            return
+        if self.face_greeting is not None:
+            name, say_at = self.face_greeting
+            if time.time() >= say_at:
+                self.face_greeting = None
+                self.greet_known(name)
+            return
+        try:
+            mtime = os.stat(FACE_EVENT_FILE).st_mtime
+        except OSError:
+            return
+        if mtime <= self.face_seen_mtime:
+            return
+        self.face_seen_mtime = mtime
+        now = time.time()
+        if self.face_task is not None and not self.face_task.done():
+            return
+        if now - self.face_last_greet < FACE_GREET_COOLDOWN or now - mtime > 3.0:
+            return
+        try:
+            with open(FACE_EVENT_FILE, encoding="utf-8") as fh:
+                event = json.load(fh)
+        except Exception:
+            event = {}
+        self.face_task = spawn(self.face_identify(
+            float(event.get("t", mtime)), float(event.get("r2d2_s", 0.0))))
+
+    async def face_identify(self, t_event: float, r2d2_s: float):
+        await asyncio.sleep(max(0.0, t_event + FACE_SHOT_DELAY - time.time()))
+        name = None
+        for attempt in range(2):     # 2e photo si la 1re était floue / vide
+            name = await asyncio.to_thread(identify_face)
+            if name:
+                break
+            await asyncio.sleep(0.8)
+        if name:
+            # Après ses bips R2D2 : on ne parle pas par-dessus.
+            self.face_greeting = (name, max(time.time(), t_event + r2d2_s + 0.4))
+
+    def greet_known(self, name: str):
+        """« Oui, Martin ? » puis écoute directe (comme après « PiDog »)."""
+        global last_activity
+        if (self.state != self.IDLE or self.ack_pending or self.followup_pending
+                or not audio_idle()):
+            return   # conversation en cours : on ne l'interrompt pas
+        self.face_last_greet = time.time()
+        last_activity = time.time()
+        dog = _lazy_d()
+        try:
+            if dog is None:
+                raise RuntimeError("robot absent")
+            dog.listen()
+        except Exception:
+            led("magenta")
+        text = face_greet_phrase(name)
+        try:
+            queue_phrase(text)
+        except Exception as e:
+            print(f"Salut : {e}", flush=True)
+            return
+        print(f"  [TTS] {text}", flush=True)
+        self.ack_pending = True
+        # Phrase synthétisée à la volée (pas pré-calculée) : délai plus large.
+        self.ack_deadline = time.time() + WAKE_ACK_MAX_SEC + 4.0
+        self.ack_settle_at = None
+
+    def ack_step(self):
+        """Ouvre l'écoute dès que la réponse est dite et l'écho retombé."""
+        now = time.time()
+        if audio_idle():
+            if self.ack_settle_at is None:
+                self.ack_settle_at = now + CONVERSATION_SETTLE_SEC
+        else:
+            self.ack_settle_at = None
+        if ((self.ack_settle_at is not None and now >= self.ack_settle_at)
+                or now > self.ack_deadline):
+            self.ack_pending = False
+            self.ack_settle_at = None
+            self.enter_listen()
 
     def enter_listen(self, followup: bool = False):
         global last_activity
@@ -1410,12 +1829,16 @@ class MicPipeline:
             if SPEAKING:
                 continue
             if self.state == self.IDLE:
+                if self.ack_pending:
+                    self.ack_step()
+                    continue
                 if self.followup_pending:
                     # On laisse d'abord retomber l'écho de la dernière phrase
                     if time.time() >= self.followup_ready_at:
                         self.followup_pending = False
                         self.enter_listen(followup=True)
                     continue
+                self.face_step()
                 self.idle_step(data)
             else:
                 self.listen_step(data)
@@ -1427,7 +1850,12 @@ GENTLE_SPEED = 20
 
 
 def dog_startup_pose():
-    """Position de démarrage : couché, tête à zéro (servo 0).
+    """Connexion au robot au démarrage, SANS changer sa posture.
+
+    Le stream démarre juste après le réveil (chien assis, tête centrée) ou
+    pendant une sieste (couché, servos relâchés) : imposer « sit » ici le
+    relevait sans qu'on le demande, et un mouvement de tête réactivait le
+    servo de tête (tremblement).
 
     Blocant (I2C) : appeler via asyncio.to_thread().
     L'I2C peut être encore occupé juste après le boot (bluez, autres
@@ -1443,16 +1871,7 @@ def dog_startup_pose():
         print("Posture init : PiDog absent, on continue en mode voix seul.",
               flush=True)
         return
-    try:
-        # 1. Tête droite d'abord (servo à 0, immédiat, lent : évite le penché)
-        dog.head_move([[0, 0, 0]], immediately=True, speed=1)
-        # 2. Puis la posture couchée (lie inclut jambes + queue)
-        dog.do_action("sit")
-        # Stabilisation anti-vibration après posture init
-        dog.stable()
-        print("Posture init : couché, tête à zéro (servo 0).", flush=True)
-    except Exception as e:
-        print(f"Posture init : {e}", flush=True)
+    print("Robot connecté : posture conservée.", flush=True)
 
 
 # ------------------------------------------------------- audio utilitaires --
@@ -1472,12 +1891,32 @@ def _rms(data: bytes) -> float:
 # ------------------------------------------------------------------ main ---
 async def main():
     global last_activity, PIPELINE
+    # Résout les noms réels AVANT de toucher au routage (PipeWire ≠ PA).
+    refresh_bt_names()
     hard_reset_audio()  # kill tout + JBL + mute le Pi intégré cassé
     await asyncio.sleep(5)
     # Fix-bt-audio.sh n'existe plus : on force les profils ici (bloquant,
     # donc hors loop asyncio). Flip4 → HFP, autres cartes BT → A2DP.
     await asyncio.to_thread(setup_audio_route)
+    refresh_bt_names()
     source = JBL_SOURCE  # micro = source HFP de la Flip4
+    # Repli explicite : la source par défaut, sauf un monitor (silence).
+    try:
+        sources = subprocess.run(["pactl", "list", "short", "sources"],
+                                 capture_output=True, text=True,
+                                 timeout=5).stdout
+        if source not in sources:
+            fallback = subprocess.run(["pactl", "get-default-source"],
+                                      capture_output=True, text=True,
+                                      timeout=5).stdout.strip()
+            if fallback and not fallback.endswith(".monitor"):
+                source = fallback
+                print(f"Micro Flip 4 absent → source par défaut : {source}",
+                      flush=True)
+            else:
+                source = JBL_SOURCE
+    except Exception:
+        pass
     # Reveille la source JBL (elle passe en SUSPENDED sans flux)
     if source:
         try:
@@ -1488,6 +1927,9 @@ async def main():
 
     await asyncio.to_thread(dog_startup_pose)
     led("black", 0)
+    await asyncio.to_thread(prepare_clips)
+    await asyncio.to_thread(prepare_wake_ack)
+    spawn(asyncio.to_thread(warm_faces))
 
     print("=" * 58, flush=True)
     print("PiDog ASSISTANT STREAMING", flush=True)
@@ -1505,17 +1947,14 @@ async def main():
     try:
         await asyncio.gather(pipeline.run(), tts_worker(),
                              playback_worker())
+    except GracefulStop:
+        pass
     finally:
         PIPELINE = None
-        led("black", 0)
-        await asyncio.to_thread(dog_action, "lie")
-        dog_head(0, 0)
-        # Stabilisation anti-vibration avant arrêt agent
-        try:
-            await asyncio.to_thread(lambda: _lazy_d().stable() if _lazy_d() is not None else None)
-        except Exception:
-            pass
-        print("Arrêt propre — PiDog couché, servos réinitialisés.", flush=True)
+        ears(True)
+        # Aucun mouvement ici : l'arrêt de l'agent ne change pas la posture.
+        # Le coucher (sieste / sommeil profond) est géré par le daemon.
+        print("Arrêt propre de l'agent vocal.", flush=True)
 
 
 if __name__ == "__main__":

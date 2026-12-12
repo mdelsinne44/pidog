@@ -3,9 +3,14 @@
 ## Service / CLI
 
 - `pidog start` → lance l'unique daemon robot (socket `/tmp/pidog.sock`)
+- `pidog start --wake` → démarre puis réveille le chien (LED, tête, assis)
+- `pidog wake` → réveille un chien dont le daemon est déjà prêt
 - `pidog status` → état du daemon / robot
 - `pidog agent cli` → agent de dev à outils (voir plus bas)
 - `pidog stop` → arrête tout (chien couché, GPIO libéré)
+
+Veille sonore au boot : `pidog-sound.service` (double clap → `pidog start --wake`).
+Voir `extensions/pidog-sound/README.md`.
 
 ## Agent CLI — outils (function calling)
 
@@ -35,7 +40,42 @@ Règles appliquées par les outils (pas par le prompt) :
   `fetch_url` utilise l'API REST pour Wikipédia (pas les menus HTML).
 - `robot_action` refuse `reboot`/`shutdown` : demande explicite requise.
 
-Commandes de session :
+## Reconnaissance faciale (locale)
+
+PiDog peut reconnaître les visages qu'on lui a présentés, **hors ligne** :
+YuNet (détection) + SFace (empreinte 128D), galerie dans
+`~/pidog/data/faces.db`. Seuls des vecteurs sont stockés, jamais les photos.
+
+```bash
+python3 faces.py download        # modèles ONNX, une fois
+python3 faces.py doctor          # diagnostic complet
+python3 faces.py enroll martin   # 4 poses guidées à la caméra
+python3 faces.py who             # qui est là ?
+python3 faces.py list
+python3 faces.py forget martin
+python3 faces.py enroll martin --from ~/photos/martin --replace
+python3 faces.py import          # ~/pidog/visages_connus/<prénom>/*.jpg
+python3 faces.py purge --yes     # vide toute la galerie
+```
+
+- `import` attend un sous-dossier par personne. Les photos restent sur le
+  disque (à mettre dans `.gitignore`) ; la base ne garde que les vecteurs.
+- Les photos d'enrôlement floues, trop sombres ou surexposées sont refusées
+  avec la raison (seuils `PIDOG_FACE_MIN_SHARPNESS`, `_MIN_BRIGHTNESS`,
+  `_MAX_BRIGHTNESS`).
+- `purge` est le retrait de consentement global : plus aucune empreinte.
+- À l'oral : « PiDog, qui est là ? », « PiDog, tu me reconnais ? » →
+  `robot_faces action=who`, ou `robot_vision` (le champ `people` contient les
+  noms).
+- Le prompt interdit de nommer quelqu'un qui n'est pas dans `people` : une
+  personne inconnue n'est pas Martin par défaut.
+- `action=enroll` et `action=forget` exigent `explicit=true` — le LLM ne
+  décide pas seul d'enregistrer ou de supprimer une identité.
+- Réglages : `PIDOG_FACE_THRESHOLD` (défaut 0,40), `PIDOG_FACE_MIN_PX` (70),
+  `PIDOG_FACE_MAX_SIDE` (1024), `PIDOG_FACE_DB`, `PIDOG_FACE_IMPORT_DIR`,
+  `PIDOG_FACE_MODELS_DIR`.
+
+## Commandes de session :
 
 | Commande | Effet |
 |---|---|
@@ -48,6 +88,8 @@ Commandes de session :
 | `/forget <clé>` | désactive une entrée |
 | `/stats` | stats mémoire + modèle + taille d'historique |
 | `/model [nom]` | affiche/change le modèle Groq |
+| `/who` | qui est devant la caméra (visages connus) |
+| `/faces` | personnes enregistrées pour la reconnaissance |
 | `/reset` | vide l'historique de conversation |
 | `/debug` | bascule la trace détaillée |
 | `/quit` | quitter |

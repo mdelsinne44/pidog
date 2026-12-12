@@ -43,6 +43,11 @@ for _path in (_REPO, _HERE):
 
 import memory
 
+try:
+    import tv_display
+except Exception:  # PIL/requests absents : l'outil renverra une erreur claire
+    tv_display = None
+
 MAX_OUTPUT = 4000          # caractères renvoyés au LLM par outil
 SHELL_TIMEOUT = int(os.getenv("PIDOG_SHELL_TIMEOUT", "30"))
 # read-only = liste blanche historique · workspace = tout sauf le dangereux,
@@ -173,6 +178,102 @@ TOOLS: List[Dict[str, Any]] = [
         ["action", "target"]),
     _fn("self_info", "Détail matériel et défauts connus du PiDog.",
         {"topic": {"type": "string"}}),
+    _fn(
+        "robot_vision",
+        "Regarde par la caméra et décrit ce que PiDog voit : personnes, "
+        "objets, pièce, lumière. Reconnaît aussi les visages enregistrés "
+        "(champ people, reconnaissance LOCALE sans cloud). Nécessite le "
+        "robot ACTIF (daemon `pidog start` prêt). À utiliser dès que Martin "
+        "demande de regarder, de voir, de décrire la scène ou de dire qui "
+        "est là.",
+        {"question": {"type": "string",
+                      "description": "question optionnelle, ex. « est-ce "
+                                     "qu'il y a quelqu'un ? »"},
+         "recognize": {"type": "boolean",
+                       "description": "reconnaissance faciale locale "
+                                      "(défaut true)"}},
+    ),
+    _fn(
+        "robot_faces",
+        "Reconnaissance faciale LOCALE (OpenCV YuNet + SFace, hors ligne, "
+        "seuls des vecteurs sont stockés). action=who : prend une photo et "
+        "donne le nom des personnes présentes ; action=list : personnes "
+        "enregistrées ; action=enroll : enregistre un visage (nécessite "
+        "explicit=true et un prénom) ; action=forget : supprime une "
+        "personne (explicit=true). N'affirme JAMAIS reconnaître quelqu'un "
+        "sans avoir appelé action=who : une personne inconnue n'est pas "
+        "Martin par défaut.",
+        {"action": {"type": "string",
+                    "enum": ["who", "list", "enroll", "forget"]},
+         "name": {"type": "string", "description": "prénom (enroll/forget)"},
+         "shots": {"type": "integer",
+                   "description": "photos d'enrôlement caméra (défaut 4, max 10)"},
+         "image": {"type": "string",
+                   "description": "analyser une photo existante au lieu de "
+                                  "la caméra (action=who)"},
+         "replace": {"type": "boolean",
+                     "description": "remplace les empreintes existantes"},
+         "explicit": {"type": "boolean",
+                      "description": "true seulement si Martin a demandé "
+                                     "explicitement l'ajout ou la suppression"}},
+        ["action"],
+    ),
+    _fn(
+        "tv_display",
+        "Affiche sur l'écran HDMI / la TV : une illustration trouvée sur le "
+        "web, une image par URL, du texte (recette, liste, note, "
+        "explication), ou ce que voit la caméra. Utilise-le dès que Martin dit "
+        "« montre-moi », « affiche », « mets sur l'écran / la TV ». mode=image "
+        "→ il trouve une illustration du sujet (ex. « manizales colombie »). "
+        "mode=text → tu fournis le contenu (après web_search/fetch_url si "
+        "besoin, par ex. une recette). mode=camera → photo de ce que voit "
+        "PiDog ; mode=camera_live → aperçu en direct quelques secondes.",
+        {"mode": {"type": "string",
+                  "enum": ["image", "url", "text", "camera", "camera_live",
+                           "clear", "status"],
+                  "description": "image (illustration d'un sujet), url (image "
+                                 "donnée), text (texte fourni), camera (photo "
+                                 "caméra), camera_live (aperçu direct), clear "
+                                 "(écran noir), status (état de l'écran)"},
+         "query": {"type": "string",
+                   "description": "sujet pour mode=image, ex. « Manizales "
+                                  "Colombie »"},
+         "url": {"type": "string", "description": "adresse pour mode=url"},
+         "text": {"type": "string",
+                  "description": "contenu à afficher (mode=text). Les retours "
+                                 "à la ligne sont respectés."},
+         "title": {"type": "string", "description": "titre (mode=text)"},
+         "footer": {"type": "string", "description": "pied de page (mode=text)"},
+         "seconds": {"type": "integer",
+                     "description": "durée de camera_live (défaut 12, max 60)"}},
+        ["mode"],
+    ),
+    _fn(
+        "radio_control",
+        "Contrôle la radio en streaming (une seule à la fois, jamais deux "
+        "superposées). action=play avec un genre ou un nom de station "
+        "(« jazz », « rap », « latina », « techno », « reggae », « info », "
+        "« nova », « fip », « france inter », « france info »…), action=stop "
+        "pour couper, action=status pour l'état.",
+        {"action": {"type": "string",
+                    "enum": ["play", "stop", "status"]},
+         "station": {"type": "string",
+                     "description": "genre, envie ou nom : « jazz », « pour "
+                                    "danser », « reggae », « nova »…"}},
+        ["action"],
+    ),
+    _fn(
+        "set_voice",
+        "Change la voix de PiDog. Utile pour jouer un personnage (une femme, un "
+        "homme, le narrateur) ou passer en mode rapide. Utilise-le seulement "
+        "si ça sert la blague ou l'histoire.",
+        {"profile": {"type": "string",
+                     "enum": ["glados", "tom", "siwis", "espeak"],
+                     "description": "glados = voix naturelle du chien · tom = "
+                                    "voix d'homme · siwis = voix de femme · "
+                                    "espeak = voix de robot rapide"}},
+        ["profile"],
+    ),
 ]
 
 
@@ -322,13 +423,13 @@ def _sys_info(_args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 ALLOWED_UNITS = {
-    "pidog", "pidog.service", "pidog-agent-stream", "pidog-agent-stream.service",
+    "pidog", "pidog.service", "pidog-sound", "pidog-sound.service",
     "pidog-monitor", "pidog-monitor.service", "kodi", "retropie",
     "bluetooth", "ssh", "NetworkManager", "lightdm", "x11vnc",
 }
 
 SERVICE_WHITELIST = {
-    "pidog", "pidog-agent-stream", "pidog-monitor", "kodi", "retropie",
+    "pidog", "pidog-sound", "pidog-monitor", "kodi", "retropie",
     "bluetooth",
 }
 
@@ -366,7 +467,7 @@ def _service_ctl(args: Dict[str, Any]) -> Dict[str, Any]:
         res = _run(["systemctl", "status", unit, "--no-pager", "-n", "5"],
                    timeout=8)
         return {"ok": True, "status": res["stdout"] or res["stderr"]}
-    if unit in ("pidog", "pidog-agent-stream") and not args.get("explicit"):
+    if unit in ("pidog", "pidog-sound") and not args.get("explicit"):
         return {"ok": False,
                 "error": "changement d'état refusé : Martin doit le demander "
                          "explicitement (relancer avec explicit=true seulement "
@@ -890,6 +991,188 @@ def _self_info(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+def _robot_vision(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Capture + description caméra (+ reconnaissance faciale locale)."""
+    try:
+        import vision
+    except Exception as exc:
+        return {"ok": False, "error": f"module vision indisponible : {exc}"}
+    flag = args.get("recognize")
+    recognize = True if flag is None else str(flag).lower() not in (
+        "0", "false", "non", "no", "off")
+    try:
+        result = vision.describe(str(args.get("question") or ""),
+                                 recognize=recognize)
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    # On ne renvoie au LLM que ce qui l'aide à répondre (pas la taille d'image).
+    keep = ("ok", "seen", "provider", "model", "error", "hint", "attempts",
+            "people", "unknown_faces", "faces", "face_error", "face_hint")
+    out = {key: result[key] for key in keep if result.get(key) is not None}
+    if out.get("faces"):
+        out["faces"] = [{
+            key: face.get(key)
+            for key in ("name", "known", "score", "margin", "box")
+        } for face in out["faces"][:6]]
+    return out
+
+
+def _robot_faces(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Reconnaissance faciale locale : who / list / enroll / forget."""
+    try:
+        import faces
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"module faces indisponible : {type(exc).__name__}: "
+                         f"{exc}"}
+    action = str(args.get("action") or "who").strip().lower()
+    image = str(args.get("image") or args.get("path") or "").strip() or None
+    try:
+        if action in ("who", "recognize", "reconnais", "qui"):
+            result = faces.who(image=image, require_robot=image is None)
+            keep = ("ok", "count", "people", "faces", "unknown", "error",
+                    "hint", "threshold", "elapsed_s", "captured")
+            out = {key: result[key] for key in keep if result.get(key) is not None}
+            if out.get("faces"):
+                out["faces"] = [{
+                    key: face.get(key)
+                    for key in ("name", "known", "guess", "score", "margin",
+                                "box")
+                } for face in out["faces"][:6]]
+            return out
+
+        if action == "list":
+            people = faces.persons()
+            return {"ok": True, "count": len(people), "people": people}
+
+        if action in ("enroll", "enregistre", "add"):
+            if not args.get("explicit"):
+                return {"ok": False,
+                        "error": "enrôlement refusé : Martin doit le demander "
+                                 "explicitement (explicit=true)"}
+            name = str(args.get("name") or "").strip()
+            if not name:
+                return {"ok": False, "error": "prénom manquant"}
+            if image:
+                result = faces.enroll(name, [image],
+                                      replace=bool(args.get("replace")))
+            else:
+                shots = max(1, min(10, int(args.get("shots") or 4)))
+                result = faces.enroll_camera(
+                    name, shots=shots, replace=bool(args.get("replace")))
+            keep = ("ok", "name", "added", "samples_total", "error", "hint",
+                    "skipped", "attempts")
+            return {key: result[key] for key in keep if result.get(key) is not None}
+
+        if action in ("forget", "supprime", "remove"):
+            if not args.get("explicit"):
+                return {"ok": False,
+                        "error": "suppression refusée : Martin doit le "
+                                 "demander explicitement (explicit=true)"}
+            name = str(args.get("name") or "").strip()
+            if not name:
+                return {"ok": False, "error": "prénom manquant"}
+            return faces.forget(name)
+
+        return {"ok": False, "error": f"action inconnue : {action}",
+                "available": ["who", "list", "enroll", "forget"]}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+# ------------------------------------------------------------ voix (CLI) ----
+# Le changement de voix vit dans le CLI (variable VOICE_OUT) : tools.py ne fait
+# qu'exposer un point d'accroche enregistré au démarrage.
+_VOICE_SETTER = None
+
+
+def register_voice_setter(fn) -> None:
+    """Enregistre la fonction (profil -> profil résolu|None) du CLI."""
+    global _VOICE_SETTER
+    _VOICE_SETTER = fn
+
+
+def _set_voice(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Change la voix de PiDog : glados | tom (homme) | siwis (femme) | espeak."""
+    profile = str(args.get("profile") or "").strip()
+    if not profile:
+        return {"ok": False, "error": "profil manquant"}
+    if _VOICE_SETTER is None:
+        return {"ok": False,
+                "error": "changement de voix indisponible dans ce contexte"}
+    try:
+        resolved = _VOICE_SETTER(profile)
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if not resolved:
+        return {"ok": False,
+                "error": f"profil inconnu : {profile}",
+                "available": ["glados", "tom", "siwis", "espeak"]}
+    return {"ok": True, "profile": resolved}
+
+
+def _radio_control(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Radio en streaming : lance une station ou coupe (une seule à la fois)."""
+    try:
+        import radio
+    except Exception as exc:
+        return {"ok": False, "error": f"module radio indisponible : {exc}"}
+    action = str(args.get("action") or "play").strip().lower()
+    try:
+        if action in ("stop", "off", "coupe", "arrete", "arrête"):
+            return radio.stop()
+        if action == "status":
+            return radio.status()
+        station = str(args.get("station") or "").strip()
+        if not station:
+            return {"ok": False, "error": "station manquante",
+                    "available": sorted(radio.CATALOG)}
+        return radio.play(station)
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _tv_display(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Affiche image ou texte sur l'écran HDMI (framebuffer)."""
+    if tv_display is None:
+        return {"ok": False, "error": "module tv_display indisponible "
+                                      "(PIL/requests requis)"}
+    mode = str(args.get("mode") or "text").strip().lower()
+    try:
+        if mode == "status":
+            return tv_display.status()
+        if mode == "clear":
+            return tv_display.clear()
+        if mode == "url":
+            url = str(args.get("url") or "").strip()
+            if not url:
+                return {"ok": False, "error": "url manquante"}
+            return tv_display.show_url(url)
+        if mode == "text":
+            text = str(args.get("text") or "").strip()
+            if not text:
+                return {"ok": False, "error": "texte vide"}
+            return tv_display.show_text(
+                text,
+                title=str(args.get("title") or "").strip(),
+                footer=str(args.get("footer") or "").strip())
+        if mode == "camera":
+            return tv_display.show_camera()
+        if mode == "camera_live":
+            return tv_display.show_camera_live(
+                seconds=float(args.get("seconds") or 12),
+                interval=float(args.get("interval") or 1.0))
+        # mode image (défaut) : cherche une illustration sur le web
+        query = str(args.get("query") or args.get("text") or "").strip()
+        if not query:
+            return {"ok": False, "error": "requête vide"}
+        result = tv_display.show_topic(query)
+        # On n'affiche pas l'URL brute dans la réponse au LLM.
+        return {k: v for k, v in result.items() if k != "image_url"}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
 _HANDLERS = {
     "robot_action": _robot_action,
     "robot_state": _robot_state,
@@ -909,6 +1192,11 @@ _HANDLERS = {
     "weather": _weather,
     "media": _media,
     "self_info": _self_info,
+    "robot_vision": _robot_vision,
+    "robot_faces": _robot_faces,
+    "tv_display": _tv_display,
+    "set_voice": _set_voice,
+    "radio_control": _radio_control,
 }
 
 
