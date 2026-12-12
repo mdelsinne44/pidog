@@ -36,9 +36,12 @@ from __future__ import annotations
 
 import os
 import threading
+import logging
 import time
 import unicodedata
 from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+log = logging.getLogger("pidog.actions")
 
 __all__ = [
     "ACTION_CATALOG",
@@ -77,6 +80,18 @@ HEAD_LEFT_YAW = _HEAD_YAW * HEAD_YAW_SIGN
 HEAD_RIGHT_YAW = -HEAD_LEFT_YAW
 HEAD_TILT_ROLL = max(10, min(55, int(os.getenv("HEAD_TILT_ROLL", "25"))))
 HEAD_TURN_SPEED = max(10, min(45, int(os.getenv("HEAD_TURN_SPEED", "30"))))
+# Assis, le corps est incliné vers l'arrière : une tête à pitch 0 regarde le
+# plafond. SunFounder compense de -30 (examples/1_wake_up.py, pant()).
+SIT_HEAD_PITCH = float(os.getenv("PIDOG_SIT_HEAD_PITCH", "-30"))
+# Phrase R2D2 du réveil : bips enchaînés façon Star Wars (tirés au hasard à
+# chaque réveil), sur toute la durée de l'étirement.
+# Le réveil attend la fin du chargement de la voix (fichier témoin posé par
+# pidog.greeting.prepare_voice) avant d'étirer les pattes, au plus N s.
+VOICE_LOADING_FLAG = "/tmp/pidog-voice-loading"
+WAKE_VOICE_WAIT = float(os.getenv("PIDOG_WAKE_VOICE_WAIT", "8"))
+R2D2_WAKE_SECONDS = float(os.getenv("PIDOG_R2D2_SECONDS", "4.0"))
+R2D2_WAKE_VOLUME = int(os.getenv("PIDOG_R2D2_VOLUME", "80"))
+R2D2_WAKE_POOL = ("sing", "happy", "beep", "boop", "question", "beep", "sing")
 
 # ── Postures connues et actions motrices ─────────────────────────────────────
 POSTURES = ("stand", "sit", "lie", "half_sit", "lie_with_hands_out")
@@ -309,8 +324,15 @@ class RobotActions:
         if not fresh and self._voltage_value is not None and now - self._voltage_at < 2.0:
             return self._voltage_value
         try:
-            value = self.dog.get_battery_voltage()
-            self._voltage_value = float(value)
+            value = float(self.dog.get_battery_voltage())
+            # L'ADC du robot-hat peut renvoyer 0.0 V juste après un reset_mcu()
+            # / l'initialisation : on relit une fois après une petite attente,
+            # sinon on provoque un faux "batterie trop faible" sur le premier
+            # mouvement (seul si la valeur est réellement invalide).
+            if value is None or value < 3.0:
+                self._sleep(0.8)
+                value = float(self.dog.get_battery_voltage())
+            self._voltage_value = value
             self._voltage_at = now
         except Exception:
             self._voltage_value = None
@@ -350,10 +372,16 @@ class RobotActions:
         )
         self._wait()
 
+    def level_pitch(self) -> float:
+        """Pitch de servo pour un regard horizontal dans la posture actuelle."""
+        return SIT_HEAD_PITCH if self.posture_state == "sit" else 0.0
+
     def _head(self, angles: Sequence[Sequence[float]], speed: int = 30,
               immediately: bool = True):
+        # Angles « regard » : 0 = horizontal, quelle que soit la posture.
         self.dog.head_move(
             [list(a) for a in angles],
+            pitch_comp=self.level_pitch(),
             immediately=immediately,
             speed=max(0, min(100, int(speed))),
         )
@@ -361,8 +389,9 @@ class RobotActions:
 
     def _head_raw(self, angles: Sequence[Sequence[float]], speed: int = 30,
                   immediately: bool = True):
+        comp = self.level_pitch()
         self.dog.head_move_raw(
-            [list(a) for a in angles],
+            [[a[0], a[1], a[2] + comp] for a in angles],
             immediately=immediately,
             speed=max(0, min(100, int(speed))),
         )
@@ -717,7 +746,6 @@ class RobotActions:
         ]
         self._guard_power("s'étirer")
         with self._lock:
-            self.posture("sit")
             self._head(head_angs, speed=35)
             self._legs(leg_angs, speed=45)
             self._sleep(0.3)
@@ -725,6 +753,115 @@ class RobotActions:
                         self.SIT_ANGLES], speed=55)
             self.posture_state = "sit"
         return "stretch"
+
+    def _r2d2_phrase(self, seconds: float = R2D2_WAKE_SECONDS,
+                     volume: int = R2D2_WAKE_VOLUME) -> None:
+        """Enchaîne des bips R2D2 (bloquant : à lancer dans un thread)."""
+        import random
+
+        base = os.path.join(getattr(self.dog, "SOUND_DIR", ""), "r2d2")
+        try:
+            files = sorted(f for f in os.listdir(base) if f.endswith(".wav"))
+        except Exception:
+            return
+        end = time.monotonic() + max(0.5, float(seconds))
+        last = None
+        cancel = getattr(self, "r2d2_cancel", None)
+        if cancel is None:
+            cancel = self.r2d2_cancel = threading.Event()
+        cancel.clear()
+        while time.monotonic() < end and not cancel.is_set():
+            kind = random.choice(R2D2_WAKE_POOL)
+            choices = [f for f in files if f"_{kind}_" in f and f != last] or files
+            last = random.choice(choices)
+            try:
+                self.dog.music.sound_play(os.path.join(base, last), volume)
+            except Exception:
+                return
+            time.sleep(random.uniform(0.02, 0.12))
+
+    def _wait_voice_loaded(self, dog) -> None:
+        """Attend la fin du chargement Piper (au plus WAKE_VOICE_WAIT s).
+
+        Pendant l'attente : petits mouvements de tête lents, « encore
+        ensommeillé ». Fichier témoin vieux de plus de 60 s = ignoré.
+        """
+        try:
+            age = time.time() - os.path.getmtime(VOICE_LOADING_FLAG)
+        except OSError:
+            return
+        if age > 60:
+            return
+        t0 = time.monotonic()
+        drowsy = [[[6, 0, -8], [0, 0, -4]], [[-6, 0, -6], [0, 0, -2]]]
+        i = 0
+        while (os.path.exists(VOICE_LOADING_FLAG)
+               and time.monotonic() - t0 < WAKE_VOICE_WAIT):
+            if dog.is_head_done():
+                dog.head_move_raw(drowsy[i % 2], immediately=False, speed=25)
+                i += 1
+            time.sleep(0.1)
+        log.info("réveil : voix chargée, étirement après %.1f s d'attente",
+                 time.monotonic() - t0)
+
+    def wake_up(self, look_yaw: Optional[float] = None, stretch: bool = True,
+                sounds: bool = True) -> Dict[str, Any]:
+        """Chorégraphie de réveil (~3,5 s) : tête, pattes et sons EN PARALLÈLE.
+
+        Les threads tête / pattes de Pidog sont indépendants : on remplit la
+        file de tête avec de petits gestes « endormis », on lance deux bips
+        R2D2, puis l'étirement et le passage assis. Tout se termine quand il
+        est assis, tête tournée vers ``look_yaw`` à hauteur « assis » (regard
+        horizontal, pas le plafond).
+        """
+        dog = self.dog
+        self._guard_power("réveil")
+        yaw = 0.0 if look_yaw is None else max(-80.0, min(80.0, float(look_yaw)))
+        # Servos tout juste alimentés un par un (init officielle) : on laisse
+        # l'alimentation se stabiliser avant de bouger les 8 pattes.
+        self._sleep(0.6)
+        with self._lock:
+            # 1) Petits gestes de tête endormis (corps encore couché : 0 = horizontal).
+            dog.head_move_raw(
+                [[0, 0, -12], [10, 0, -6], [-8, 0, -2], [0, 0, 2]],
+                immediately=True, speed=50,
+            )
+            # 1 bis) Voix encore en chargement (CPU à 100 %) : on n'étire pas
+            # tout de suite (pic de courant -> sous-tension). Il émerge
+            # doucement, tête seulement (peu de courant), jusqu'à la fin.
+            self._wait_voice_loaded(dog)
+            # 2) Phrase R2D2 façon Star Wars, pendant tout l'étirement.
+            if sounds:
+                threading.Thread(target=self._r2d2_phrase, name="pidog-r2d2",
+                                 daemon=True).start()
+            # 3) Étirement puis assis (on n'attend que les pattes).
+            if stretch:
+                # Démarrage échelonné (anti-pic de courant / sous-tension) :
+                # d'abord les pattes avant s'étirent, l'arrière reste posé,
+                # puis l'arrière suit. Jamais les 8 servos en grand
+                # mouvement en même temps depuis la pose couchée.
+                stretch_pose = [-80, 70, 80, -70, -20, 64, 20, -64]
+                current = list(getattr(dog, "leg_current_angles", None)
+                               or stretch_pose)
+                dog.legs_move([stretch_pose[:4] + current[4:]],
+                              immediately=True, speed=40)
+                dog.legs_move([
+                    stretch_pose,
+                    [-65, 70, 65, -70, -20, 64, 20, -64],
+                    stretch_pose,
+                ], immediately=False, speed=50)
+                dog.wait_legs_done()
+                self._sleep(0.15)
+                dog.legs_move([[40, 35, -40, -35, 60, 5, -60, -5], self.SIT_ANGLES],
+                              immediately=False, speed=55)
+            else:
+                dog.legs_move([self.SIT_ANGLES], immediately=True, speed=35)
+            dog.wait_legs_done()
+            self.posture_state = "sit"
+            # 4) Assis : tête vers la personne, regard horizontal.
+            dog.head_move_raw([[yaw, 0, SIT_HEAD_PITCH]], immediately=True, speed=35)
+            self._wait()
+        return {"posture": "sit", "yaw": yaw, "stretch": bool(stretch)}
 
     def push_up(self, times: int = 1, speed: int = 45) -> str:
         times = max(1, min(5, int(times)))
@@ -953,6 +1090,7 @@ class RobotActions:
             "turn": self.turn,
             "trot": self.trot,
             "stretch": self.stretch,
+            "wake_up": self.wake_up,
             "push_up": self.push_up,
             "celebrate": self.celebrate,
             "stop": self.stop,

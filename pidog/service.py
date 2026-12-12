@@ -221,6 +221,22 @@ class DogClient:
     def park(self, timeout=15.0):
         return self._request({"cmd": "park"}, timeout=timeout)
 
+    def nap(self, timeout=60.0):
+        """Sieste : couché, servos relâchés, daemon et robot restent prêts."""
+        return self._request({"cmd": "nap"}, timeout=timeout)
+
+    def listen(self, timeout=10.0):
+        """Wake word entendu : LED d'écoute ; tête relevée si sortie de sieste."""
+        return self._request({"cmd": "listen"}, timeout=timeout)
+
+    def ears(self, enabled=True, timeout=1.0):
+        """Coupe/relance le suivi des sons (pendant que le chien parle)."""
+        return self._request({"cmd": "ears", "enabled": bool(enabled)}, timeout=timeout)
+
+    def touch(self, timeout=1.0):
+        """Signale une activité sans bouger le robot (repousse le coucher auto)."""
+        return self._request({"cmd": "activity"}, timeout=timeout)
+
     def call(self, path, args=(), kwargs=None, timeout=30.0):
         reply = self._request(
             {
@@ -277,6 +293,9 @@ class DogClient:
 
     def stable(self):
         return self.call("stable")
+
+    def set_auto_stable(self, enabled=True):
+        return self.call("set_auto_stable", args=(bool(enabled),))
 
     def wait_all_done(self):
         return self.call("wait_all_done", timeout=60.0)
@@ -353,6 +372,7 @@ _ALLOWED_CALLS = {
     "head_move_raw",
     "head_stop",
     "stable",
+    "set_auto_stable",
     "tail_move",
     "legs_move",
     "legs_simple_move",
@@ -373,6 +393,22 @@ _ALLOWED_CALLS = {
     "ears.read",
 }
 
+# Activité (minuteur de coucher automatique, voir pidog-sound) :
+# les commandes ci-dessous sont passives et NE repoussent PAS le coucher.
+# Tout le reste (mouvements, actions, LED, son, `activity`) compte comme une
+# interaction.
+_PASSIVE_CMDS = {"ping", "status", "version", "shutdown", "retry_init", "nap", "ears"}
+_PASSIVE_CALLS = {
+    "get_battery_voltage",
+    "read_distance",
+    "ears.isdetected",
+    "ears.read",
+    "wait_all_done",
+    "wait_head_done",
+    "wait_legs_done",
+    "wait_tail_done",
+}
+
 # Anciens raccourcis texte (dog.command / dog.do_action).
 # Format head_move : [yaw, roll, pitch].
 #   yaw > 0 → gauche ; roll > 0 → penche à droite ; pitch > 0 → lève le museau.
@@ -386,6 +422,113 @@ _HEAD_SHORTCUTS = {
 }
 
 
+def _env_float(name, default):
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return float(default)
+
+
+# ── Tête : pose cohérente avec l'état, et jamais tenue inutilement ──────────
+#   éveillé          : tête droite (pitch 0), éventuellement tournée vers un son
+#   sieste / sommeil : tête un peu baissée, servos relâchés
+# Un servo qui « tient » la tête oscille sous son poids (tremblement) : dès que
+# la tête est immobile depuis HEAD_RELAX_SEC, son PWM est coupé. Le mouvement
+# suivant la réalimente tout seul (robot_hat n'écrit rien si la cible ne
+# change pas, donc un servo relâché le reste jusqu'au prochain vrai geste).
+HEAD_RELAX_SEC = _env_float("PIDOG_HEAD_RELAX_SEC", 1.5)      # 0 = jamais
+SLEEP_HEAD_PITCH = _env_float("PIDOG_SLEEP_HEAD_PITCH", -20)  # tête baissée
+HEAD_SLOW_SPEED = 10
+SIT_HEAD_PITCH = _env_float("PIDOG_SIT_HEAD_PITCH", -30)    # assis : regard horizontal
+# Ancienne micro-stabilisation [5,5,5] -> [0,0,0] après chaque mouvement de
+# pattes : elle remettait la tête à pitch 0 (plafond quand il est assis) et la
+# TENAIT. Le relâchement de la tête immobile la remplace.
+AUTO_STABLE = os.getenv("PIDOG_AUTO_STABLE", "0").strip().lower() in ("1", "true", "yes", "on")
+
+# LED de sieste : très douce et lente = « on peut me réveiller avec PiDog ».
+NAP_LED = dict(style="breath", color=os.getenv("PIDOG_NAP_LED_COLOR", "blue"),
+               bps=_env_float("PIDOG_NAP_LED_BPS", 0.15),
+               brightness=_env_float("PIDOG_NAP_LED_BRIGHTNESS", 0.08))
+# LED d'écoute (wake word) : plus vive, plus rapide, autre couleur.
+LISTEN_LED = dict(style="listen", color=os.getenv("PIDOG_LISTEN_LED_COLOR", "magenta"),
+                  bps=_env_float("PIDOG_LISTEN_LED_BPS", 2.0), brightness=0.8)
+
+# Oreilles (capteur de direction) : éveillé, un clap fait tourner la tête.
+EARS_TRACK = os.getenv("PIDOG_EARS_TRACK", "1").strip().lower() not in ("0", "false", "no", "off")
+EARS_COOLDOWN = _env_float("PIDOG_EARS_COOLDOWN", 2.5)
+EARS_HEAD_SPEED = int(_env_float("PIDOG_EARS_HEAD_SPEED", 30))
+EARS_QUIET_SEC = _env_float("PIDOG_EARS_QUIET_SEC", 1.0)  # silence moteur requis
+# Capteur de son indisponible à l'init (GPIO6 encore tenu par pidog-sound) :
+# EARS_RETRY_FAST essais espacés de EARS_RETRY_SEC, puis un toutes les
+# EARS_RETRY_SLOW_SEC jusqu'au succès.
+EARS_RETRY_SEC = _env_float("PIDOG_EARS_RETRY_SEC", 2.0)
+EARS_RETRY_FAST = 30
+EARS_RETRY_SLOW_SEC = _env_float("PIDOG_EARS_RETRY_SLOW_SEC", 30.0)
+# Après s'être tourné vers un son, il recentre la tête au bout de N s
+# (sauf si la tête a bougé entre-temps pour une autre raison).
+EARS_RETURN_SEC = _env_float("PIDOG_EARS_RETURN_SEC", 20.0)
+# Petite phrase R2D2 quand il se tourne vers un son (éveillé), 0 = muet.
+EARS_R2D2_SEC = _env_float("PIDOG_EARS_R2D2_SECONDS", 2.5)
+# Dernière réaction à un son, lue par l'agent vocal (salut par le prénom
+# si la caméra reconnaît la personne).
+# « PiDog » : regarder d'où vient la voix si le capteur de direction a
+# entendu un son dans les N dernières secondes (latence de Vosk comprise).
+LISTEN_SOUND_WINDOW = _env_float("PIDOG_LISTEN_SOUND_WINDOW", 3.0)
+EAR_EVENT_FILE = os.getenv("PIDOG_EAR_EVENT_FILE", "/tmp/pidog-ear-event.json")
+
+
+def direction_to_yaw(direction):
+    """Direction du capteur (0-359°, 0 = devant) -> lacet de tête (±80°).
+
+    Même convention que SunFounder (examples/7_face_track.py) : 0-160° à
+    droite (lacet négatif), 200-359° à gauche (lacet positif). Derrière, on
+    tourne au maximum du côté le plus proche. None si lecture invalide.
+    """
+    try:
+        d = float(direction) % 360
+    except (TypeError, ValueError):
+        return None
+    if direction is None or float(direction) < 0:
+        return None
+    if d <= 180:
+        return -min(80.0, d)
+    return min(80.0, 360.0 - d)
+
+
+def _head_pose(dog, pitch=0.0, yaw=0.0, speed=HEAD_SLOW_SPEED):
+    """Tête en angles purs (sans roulis), lent, puis attente de la fin réelle."""
+    try:
+        dog.head_move_raw([[float(yaw), 0.0, float(pitch)]], immediately=True,
+                          speed=speed)
+        dog.wait_all_done()
+    except Exception:
+        log.debug("pose de tête impossible", exc_info=True)
+
+
+def _relax_head(dog):
+    """PWM=0 sur la tête et la queue seulement (les jambes portent le corps)."""
+    for part in ("head", "tail"):
+        robot = getattr(dog, part, None)
+        for servo in getattr(robot, "servo_list", []) or []:
+            try:
+                servo.pulse_width(0)
+            except Exception:
+                pass
+
+
+def _release_servos():
+    """PWM=0 sur les 12 canaux servo : plus de couple, plus de vibration."""
+    try:
+        from robot_hat import Servo
+        for ch in range(12):
+            try:
+                Servo(ch).pulse_width(0)
+            except Exception:
+                pass
+    except Exception:
+        log.debug("relâche des servos impossible", exc_info=True)
+
+
 class DogService:
     """Daemon : possède le socket, le lock et l'unique instance Pidog."""
 
@@ -395,6 +538,15 @@ class DogService:
         self.state = "stopped"           # stopped | starting | ready | error
         self.last_error = None
         self.started_at = None
+        self.last_activity = time.monotonic()  # dernière interaction réelle
+        self.napping = False                   # sieste : couché, servos relâchés
+        self._was_napping = False              # état avant la commande en cours
+        self.ears_paused = False               # l'agent parle : on n'écoute pas
+        self.self_noise_until = 0.0            # il vient d'aboyer / biper
+        self.last_sound = None                 # (direction, monotonic) hors bruits propres
+        self.ear_turned_at = None              # tête tournée vers un son : à recentrer
+        self.ear_seq = 0
+        self.legs_relaxed = False              # PWM des pattes coupé (sieste)
         self.running = False
         self.sock = None
         self.stop_event = threading.Event()
@@ -454,6 +606,7 @@ class DogService:
             return 1
 
         threading.Thread(target=self._accept_loop, name="pidog-accept", daemon=True).start()
+        threading.Thread(target=self._body_watch_loop, name="pidog-body", daemon=True).start()
 
         # 5) Init robot dans UN thread unique (jamais depuis un client).
         if auto_start_robot:
@@ -494,7 +647,9 @@ class DogService:
                     return
                 try:
                     log.info("initialisation Pidog (tentative %d/3)...", attempt)
-                    dog = Pidog()
+                    # Pose supposée au démarrage = pose du sommeil (couché,
+                    # tête baissée) : pas d'à-coup au premier mouvement.
+                    dog = Pidog(head_init_angles=[0, 0, SLEEP_HEAD_PITCH])
                 except Exception as exc:
                     self.last_error = f"{type(exc).__name__}: {exc}"
                     log.error("échec init PiDog tentative %d/3 : %s", attempt, exc)
@@ -520,12 +675,53 @@ class DogService:
                     # actions de haut niveau seront indisponibles.
                     self.actions = None
                     log.error("couche d'actions indisponible : %s", exc)
+                try:
+                    dog.set_auto_stable(AUTO_STABLE)
+                except Exception:
+                    pass
+                self.last_activity = time.monotonic()
                 self.state = "ready"
                 log.info("robot PiDog initialisé et prêt")
+                if EARS_TRACK and getattr(dog, "ears", None) is None:
+                    threading.Thread(target=self._ears_retry_loop, args=(dog,),
+                                     name="pidog-ears-retry", daemon=True).start()
                 return
 
             self.state = "error"
             log.error("robot indisponible après 3 tentatives : %s", self.last_error)
+
+    def _ears_retry_loop(self, dog):
+        """Réessaie d'ouvrir le capteur de son si Pidog() n'a pas pu.
+
+        Cas typique : démarrage hors double clap (`pidog start` à la main).
+        pidog-sound tient alors encore GPIO6 et ne le rend qu'en voyant le
+        daemon prêt, soit quelques secondes après notre init. On retente
+        toutes les EARS_RETRY_SEC s, puis plus rarement, jusqu'au succès ou
+        à l'arrêt du daemon.
+        """
+        from pidog.sound_direction import SoundDirection
+
+        log.warning("capteur de son indisponible à l'init — nouvelles tentatives en fond")
+        attempt = 0
+        last_exc = None
+        while self.dog is dog:
+            delay = EARS_RETRY_SEC if attempt < EARS_RETRY_FAST else EARS_RETRY_SLOW_SEC
+            if self.stop_event.wait(delay) or self.dog is not dog:
+                return
+            attempt += 1
+            try:
+                dog.ears = SoundDirection()
+            except Exception as exc:
+                last_exc = exc
+                if attempt == EARS_RETRY_FAST:
+                    log.warning("capteur de son toujours indisponible après %d essais "
+                                "(%s: %s) — essai toutes les %.0f s",
+                                attempt, type(exc).__name__, exc, EARS_RETRY_SLOW_SEC)
+                continue
+            log.info("capteur de son ouvert (essai %d) — suivi des sons actif", attempt)
+            return
+        if last_exc is not None:
+            log.debug("abandon capteur de son : %s", last_exc)
 
     # ----------------------------- socket loop ---------------------------
     def _accept_loop(self):
@@ -561,14 +757,53 @@ class DogService:
             except Exception:
                 pass
 
-    def _dispatch(self, obj):
+    # ----------------------------- activité -----------------------------
+    @staticmethod
+    def _is_activity(obj):
         cmd = obj.get("cmd")
+        if cmd in _PASSIVE_CMDS:
+            return False
+        if cmd == "call":
+            return (obj.get("path") or "") not in _PASSIVE_CALLS
+        return True
+
+    def _touch(self):
+        self.last_activity = time.monotonic()
+        self.napping = False
+
+    def _idle_s(self):
+        return round(time.monotonic() - self.last_activity, 1)
+
+    def _dispatch(self, obj):
+        # Horodatage avant ET après : une longue action (réveil, marche...)
+        # ne doit pas être comptée comme de l'inactivité.
+        active = self._is_activity(obj)
+        self._was_napping = self.napping
+        if active:
+            self._touch()
+        try:
+            return self._dispatch_cmd(obj)
+        finally:
+            if active:
+                self._touch()
+
+    def _dispatch_cmd(self, obj):
+        cmd = obj.get("cmd")
+        if cmd == "call":
+            path = obj.get("path") or ""
+            first = (obj.get("args") or [""])[0]
+            if path in ("speak", "music.sound_play") or (
+                    path == "action" and str(first) in ("sound", "bark", "howl")):
+                # Ses propres sons (haut-parleur du robot) : oreilles sourdes.
+                self.self_noise_until = time.monotonic() + 3.0
         if cmd == "ping":
             return {
                 "ok": True,
                 "state": self.state,
                 "ready": self.state == "ready" and self.dog is not None,
                 "pid": os.getpid(),
+                "idle_s": self._idle_s(),
+                "napping": self.napping,
             }
         if cmd == "status":
             return {
@@ -579,7 +814,11 @@ class DogService:
                 "robot": self.dog is not None,
                 "error": self.last_error,
                 "uptime_s": round(time.time() - self.started_at, 1) if self.started_at else 0,
+                "idle_s": self._idle_s(),
+                "napping": self.napping,
             }
+        if cmd == "activity":
+            return {"ok": True, "idle_s": 0.0}
         if cmd == "version":
             try:
                 from pidog.version import __version__
@@ -590,6 +829,13 @@ class DogService:
             return {"ok": True, "state": self.state}
         if cmd == "park":
             return self._park_locked()
+        if cmd == "nap":
+            return self._nap_locked()
+        if cmd == "listen":
+            return self._listen_locked(self._was_napping)
+        if cmd == "ears":
+            self.ears_paused = not bool(obj.get("enabled", True))
+            return {"ok": True, "ears": not self.ears_paused}
         if cmd == "retry_init":
             if self.dog is not None:
                 return {"ok": True, "state": "ready"}
@@ -606,6 +852,30 @@ class DogService:
 
         # Ancien protocole : {"cmd": "lie"}, {"cmd": "head.move", ...}
         return self._handle_legacy(cmd, obj)
+
+    def _level_pitch(self):
+        """Pitch de servo pour un regard horizontal dans la posture actuelle."""
+        actions = self.actions
+        if actions is not None and getattr(actions, "posture_state", None) == "sit":
+            return SIT_HEAD_PITCH
+        return 0.0
+
+    def _energize_legs_if_relaxed(self):
+        """Après une sieste : pattes réalimentées une par une (anti-chute de
+        tension) avant tout mouvement. À appeler sous dog_lock."""
+        if not self.legs_relaxed or self.dog is None:
+            return
+        try:
+            self.dog.energize_legs()
+            log.info("pattes réalimentées une par une (sortie de sieste)")
+        except Exception:
+            log.warning("réalimentation des pattes impossible", exc_info=True)
+        self.legs_relaxed = False
+
+    @staticmethod
+    def _call_may_move(path):
+        return not (path.startswith("rgb_strip") or path in ("speak", "music.sound_play")
+                    or path in _PASSIVE_CALLS)
 
     def _not_ready(self):
         return {
@@ -629,6 +899,9 @@ class DogService:
         path = obj.get("path") or ""
         args = obj.get("args") or []
         kwargs = obj.get("kwargs") or {}
+        if self.legs_relaxed and self._call_may_move(path):
+            with self.dog_lock:
+                self._energize_legs_if_relaxed()
 
         # Alias historiques : dog.command('stand') et do_action('head_left').
         if path == "command":
@@ -696,6 +969,9 @@ class DogService:
 
         if path not in _ALLOWED_CALLS:
             return {"ok": False, "error": f"méthode non autorisée : {path}"}
+        if path == "head_move" and "pitch_comp" not in kwargs:
+            # Assis : sans compensation, « tête droite » = regard au plafond.
+            kwargs = dict(kwargs, pitch_comp=self._level_pitch())
         try:
             target = self.dog
             for part in path.split("."):
@@ -712,6 +988,9 @@ class DogService:
         """Ancien format : une seule exécution, jamais deux."""
         if self.dog is None or self.state != "ready":
             return self._not_ready()
+        if cmd != "rgb":
+            with self.dog_lock:
+                self._energize_legs_if_relaxed()
         try:
             with self.dog_lock:
                 if cmd in _HEAD_SHORTCUTS:
@@ -760,11 +1039,222 @@ class DogService:
             log.debug("traceback commande", exc_info=True)
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
+    def _nap_locked(self):
+        """Sieste : couché lentement, tête/queue au centre, servos relâchés.
+
+        Le daemon, le robot et le socket restent prêts : la prochaine commande
+        (agent vocal, CLI...) réactive les servos d'elle-même. Relâcher le PWM
+        supprime le tremblement de tête : un servo qui « tient » sa position
+        oscille sous le poids de la tête.
+        """
+        if self.dog is None or self.state != "ready":
+            return self._not_ready()
+        dog = self.dog
+        with self.dog_lock:
+            # Pas de micro-stabilisation [5,5,5] -> [0,0,0] après les jambes.
+            prev_stable = getattr(dog, "auto_stable", True)
+            try:
+                dog.set_auto_stable(False)
+            except Exception:
+                pass
+            try:
+                try:
+                    if self.actions is not None:
+                        self.actions.posture("lie", speed=25)
+                    else:
+                        dog.do_action("lie", speed=25)
+                    dog.wait_all_done()
+                except Exception as exc:
+                    # Garde-fou batterie ou posture inconnue : couché direct,
+                    # lent, pour ne jamais relâcher un chien assis/debout.
+                    log.warning("sieste : posture sûre refusée (%s) — couché direct", exc)
+                    try:
+                        dog.do_action("lie", speed=20)
+                        dog.wait_all_done()
+                        if self.actions is not None:
+                            self.actions.posture_state = "lie"
+                    except Exception as exc2:
+                        log.error("sieste : impossible de se coucher : %s", exc2)
+                        return {"ok": False, "error": f"coucher impossible : {exc2}"}
+                # Tête un peu baissée, comme endormi ; queue au repos.
+                _head_pose(dog, pitch=SLEEP_HEAD_PITCH)
+                try:
+                    dog.tail_move([[0]], immediately=True, speed=15)
+                    dog.wait_all_done()  # attend la FIN réelle (head/tail_busy)
+                except Exception:
+                    pass
+                time.sleep(0.5)  # laisse la tête se poser avant de relâcher
+                _release_servos()
+                self.legs_relaxed = True
+                # LED très douce et lente : « réveillable avec PiDog ».
+                try:
+                    dog.rgb_strip.set_mode(**NAP_LED)
+                except Exception:
+                    pass
+            finally:
+                try:
+                    dog.set_auto_stable(prev_stable)
+                except Exception:
+                    pass
+        self.napping = True
+        log.info("sieste : chien couché, servos relâchés (idle %.0f s)", self._idle_s())
+        return {"ok": True, "napping": True}
+
+    def _listen_locked(self, was_napping):
+        """« PiDog » : LED d'écoute ; s'il dormait, il relève la tête (reste couché)."""
+        if self.dog is None or self.state != "ready":
+            return self._not_ready()
+        dog = self.dog
+        # D'où vient le « PiDog » ? Dernier son entendu par le capteur de
+        # direction (hors ses propres bruits), s'il est assez récent.
+        heard, yaw = self.last_sound, None
+        self.last_sound = None
+        if heard is not None and time.monotonic() - heard[1] <= LISTEN_SOUND_WINDOW:
+            yaw = direction_to_yaw(heard[0])
+        # Ses bips R2D2 (réaction au même son) s'arrêtent : il va répondre.
+        cancel = getattr(self.actions, "r2d2_cancel", None)
+        if cancel is not None:
+            cancel.set()
+        with self.dog_lock:
+            try:
+                dog.rgb_strip.set_mode(**LISTEN_LED)
+            except Exception:
+                pass
+            if yaw is not None:
+                self.ear_seq = getattr(dog, "head_move_seq", 0) + 1
+            if was_napping:
+                # Éveillé = tête relevée (vers la voix si on sait d'où elle
+                # vient) ; posture inchangée (couché).
+                _head_pose(dog, pitch=self._level_pitch(), yaw=yaw or 0.0)
+            elif yaw is not None:
+                # Sans attendre la fin du geste : « Oui ? » part tout de suite.
+                dog.head_move_raw([[yaw, 0.0, self._level_pitch()]],
+                                  immediately=True, speed=EARS_HEAD_SPEED)
+            if yaw is not None:
+                self.ear_turned_at = time.monotonic()   # recentrée après 20 s
+            # Prêt pour un éventuel ordre de posture, sans pic de courant.
+            self._energize_legs_if_relaxed()
+        if yaw is not None:
+            log.info("« PiDog » venu de %s° -> tête à %+.0f°", heard[0], yaw)
+        if was_napping:
+            log.info("sortie de sieste : tête relevée, à l'écoute (toujours couché)")
+        return {"ok": True, "was_napping": bool(was_napping),
+                "direction": heard[0] if yaw is not None else None}
+
+    # ------------------------------ corps --------------------------------
+    def _publish_ear_event(self, direction, yaw) -> None:
+        """Écrit l'événement « tourné vers un son » (écriture atomique)."""
+        try:
+            tmp = EAR_EVENT_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"t": time.time(), "direction": direction, "yaw": yaw,
+                           "r2d2_s": max(0.0, EARS_R2D2_SEC)}, fh)
+            os.replace(tmp, EAR_EVENT_FILE)
+        except Exception as exc:
+            log.debug("événement oreilles non publié : %s", exc)
+
+    def _ears_r2d2(self, now: float) -> None:
+        """Petits bips R2D2 (en fond) quand il se tourne vers un son.
+
+        Ses propres bips ne doivent pas lui faire retourner la tête :
+        les oreilles ignorent tout jusqu'à la fin de la phrase (+ marge).
+        """
+        actions = self.actions
+        if EARS_R2D2_SEC <= 0 or actions is None:
+            return
+        phrase = getattr(actions, "_r2d2_phrase", None)
+        if phrase is None:
+            return
+        self.self_noise_until = max(self.self_noise_until, now + EARS_R2D2_SEC + 1.5)
+        threading.Thread(target=phrase, kwargs={"seconds": EARS_R2D2_SEC},
+                         name="pidog-ears-r2d2", daemon=True).start()
+
+    def _body_watch_loop(self):
+        """Relâche la tête immobile (anti-tremblement) et suit les sons."""
+        last_seq = None
+        idle_since = time.monotonic()
+        relaxed = False
+        next_ear = 0.0
+        moved_at = 0.0
+        while not self.stop_event.wait(0.1):
+            dog = self.dog
+            if dog is None or self.state != "ready":
+                last_seq, relaxed = None, False
+                continue
+            now = time.monotonic()
+            try:
+                # 1) Oreilles : toujours vider le capteur, réagir si permis.
+                if not (dog.is_legs_done() and dog.is_head_done() and dog.is_tail_done()):
+                    moved_at = now
+                ears = getattr(dog, "ears", None)
+                if EARS_TRACK and ears is not None and ears.isdetected():
+                    direction = ears.read()
+                    # Ses propres moteurs font du bruit : rien juste après un geste.
+                    calm = (now - moved_at >= EARS_QUIET_SEC
+                            and now >= self.self_noise_until)
+                    if calm and not self.ears_paused:
+                        self.last_sound = (direction, now)   # pour « PiDog »
+                    if (not self.napping and not self.ears_paused and calm
+                            and now >= next_ear):
+                        yaw = direction_to_yaw(direction)
+                        if yaw is not None and self.dog_lock.acquire(blocking=False):
+                            try:
+                                log.info("son à %s° -> tête à %+.0f°", direction, yaw)
+                                self.ear_seq = getattr(dog, "head_move_seq", 0) + 1
+                                dog.head_move_raw([[yaw, 0.0, self._level_pitch()]],
+                                                  immediately=True, speed=EARS_HEAD_SPEED)
+                                self.ear_turned_at = now
+                                self._ears_r2d2(now)
+                                self._publish_ear_event(direction, yaw)
+                            finally:
+                                self.dog_lock.release()
+                            next_ear = now + EARS_COOLDOWN
+
+                # 1 bis) Retour tête centrée après EARS_RETURN_SEC.
+                turned_at = self.ear_turned_at
+                if turned_at is not None:
+                    seq_now = getattr(dog, "head_move_seq", 0)
+                    if self.napping or seq_now > self.ear_seq:
+                        log.info("recentrage annulé (sieste=%s, mouvements %s>%s)",
+                                 self.napping, seq_now, self.ear_seq)
+                        self.ear_turned_at = None  # la tête a été reprise ailleurs
+                    elif (seq_now == self.ear_seq and dog.is_head_done()
+                          and now - turned_at >= EARS_RETURN_SEC):
+                        if self.dog_lock.acquire(blocking=False):
+                            try:
+                                log.info("tête recentrée (%.0f s après le son)",
+                                         now - turned_at)
+                                dog.head_move_raw([[0.0, 0.0, self._level_pitch()]],
+                                                  immediately=True, speed=20)
+                            finally:
+                                self.dog_lock.release()
+                            self.ear_turned_at = None
+
+                # 2) Tête immobile depuis HEAD_RELAX_SEC -> PWM coupé.
+                if HEAD_RELAX_SEC <= 0:
+                    continue
+                seq = (getattr(dog, "head_move_seq", 0), getattr(dog, "tail_move_seq", 0))
+                busy = not (dog.is_head_done() and dog.is_tail_done())
+                if busy or seq != last_seq:
+                    last_seq, idle_since, relaxed = seq, now, False
+                    continue
+                if not relaxed and now - idle_since >= HEAD_RELAX_SEC:
+                    with dog.head_thread_lock, dog.tail_thread_lock:
+                        if dog.is_head_done() and dog.is_tail_done():
+                            _relax_head(dog)
+                            relaxed = True
+                            # Le relâchement fait un petit clic mécanique :
+                            # les oreilles ne doivent pas y réagir.
+                            moved_at = now
+            except Exception:
+                log.debug("surveillance du corps", exc_info=True)
+
     def _park_locked(self):
         if self.dog is None:
             return {"ok": False, "error": "robot non initialisé"}
         try:
             with self.dog_lock:
+                self._energize_legs_if_relaxed()
                 try:
                     if self.actions is not None:
                         self.actions.posture("lie", speed=40)
@@ -773,14 +1263,7 @@ class DogService:
                         self.dog.wait_all_done()
                 except Exception:
                     pass
-                try:
-                    self.dog.head_move([[0, 0, 0]], immediately=True, speed=30)
-                except Exception:
-                    pass
-                try:
-                    self.dog.stable()
-                except Exception:
-                    pass
+                _head_pose(self.dog, pitch=SLEEP_HEAD_PITCH)
                 try:
                     self.dog.rgb_strip.set_mode(style="listen", color="black", brightness=0)
                 except Exception:
@@ -822,17 +1305,18 @@ class DogService:
         try:
             with self.dog_lock:
                 try:
+                    dog.set_auto_stable(False)  # pas de [5,5,5] qui relève la tête
+                except Exception:
+                    pass
+                try:
                     dog.do_action("lie", speed=40)
                     dog.wait_all_done()
                 except Exception:
                     pass
+                # Sommeil profond : tête baissée, LED éteintes.
+                _head_pose(dog, pitch=SLEEP_HEAD_PITCH)
                 try:
-                    dog.head_move([[0, 0, 0]], immediately=True, speed=30)
-                    dog.stable()
-                except Exception:
-                    pass
-                try:
-                    dog.rgb_strip.set_mode(style="listen", color="black", brightness=0)
+                    dog.rgb_strip.set_mode(style="breath", color="black", brightness=0)
                 except Exception:
                     pass
                 try:
@@ -840,6 +1324,8 @@ class DogService:
                 except Exception:
                     pass
 
+            # Threads de mouvement arrêtés AVANT de relâcher : sinon la fin
+            # d'un mouvement réécrit un PWM après le relâchement (tremblement).
             for name in ("legs_thread", "head_thread", "tail_thread", "imu_thread"):
                 thread = getattr(dog, name, None)
                 if thread is not None:
@@ -847,6 +1333,8 @@ class DogService:
                         thread.join(timeout=2.0)
                     except Exception:
                         pass
+            # PWM=0 sur les 12 canaux : servos complètement relâchés.
+            _release_servos()
             rgb_thread = getattr(dog, "rgb_strip_thread", None)
             if rgb_thread is not None:
                 try:
