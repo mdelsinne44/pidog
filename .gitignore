@@ -34,3 +34,20 @@ visages_connus/
 # l'utilisateur — jamais committés (seul le README du dossier l'est).
 sounds/clips/*
 !sounds/clips/README.md
+
+# Artefacts de build / install éditable (régénérés par pip/setup.py)
+build/
+*.egg-info/
+
+# Copies de sauvegarde ponctuelles : à ranger dans backups/, jamais committées
+*.bak
+*.bak-*
+
+# Cache runtime du réveil (un fichier par jour, voir pidog/wake.py)
+_stretch_cache/
+
+# Notes locales (copies lisibles du code, mémo sécurité) — la source reste le .py
+notes/
+
+# Réglages locaux de Claude Code (permissions propres à ce poste)
+.claude/settings.local.json
