@@ -6,9 +6,9 @@ un périmètre fermé, budgété et vérifié.
 
 ## Ce qu'il ne fait pas (par choix)
 
-* il **ne démarre ni `pidog.service` ni `pidog-stream.service`** — il ne lit que
-  leur état (`systemctl is-active`). La voix reste lancée à la main ou par son
-  propre service ;
+* il **ne démarre ni `pidog.service`, ni `pidog-camera.service`, ni
+  `pidog-sound.service`** — il ne lit que leur état (`systemctl is-active`).
+  La voix reste lancée à la main ou par son propre service ;
 * il **ne modifie aucun fichier de configuration** (`.env`, Netplan, SSH…) ;
 * il **n'exécute jamais de shell libre** : les actions sont une whitelist de
   verbes fixes, sans paramètre arbitraire (pas d'injection via un SSID ou un log) ;
@@ -42,7 +42,7 @@ monitor.sh repair reboot  # une action de la whitelist (debug)
 | Contrôle | Comment | Sévérité |
 |---|---|---|
 | `ssh`, `NetworkManager` | `systemctl is-active` | critique |
-| `tailscaled`, `pidog-stream` (vidéo) | `systemctl is-active` | informatif |
+| `tailscaled`, `pidog-camera` (vidéo), `pidog-sound` (double clap) | `systemctl is-active` | informatif |
 | `pidog.service` | état | informatif (« arrêté attendu ») |
 | `vcgencmd get_throttled` | bits 0-3 = maintenant (critique), bits 16-19 = historique | critique / info |
 | Température CPU | `/sys/class/thermal` | critique ≥ 80 °C |
