@@ -2,10 +2,19 @@
 """Point d'entrée unique pour piloter PiDog.
 
 Usage :
-    pidog start [--stream]           Lance le daemon partagé (robot GPIO + socket)
-    pidog stop [--stream]            Arrête le service (ou seulement le stream)
+    pidog start [--stream] [--wake] [--look DEG]
+                                     Lance le daemon partagé (robot GPIO + socket)
+                                     --wake : réveille le chien (LED, assis, étirement,
+                                     annonce) ; --look : regarde vers DEG (capteur)
+    pidog wake                       Réveille le chien si le daemon est prêt
+    pidog stop [--stream]            Sommeil profond : arrête stream + daemon, rend
+                                     GPIO/I2C (réveil : double clap via pidog-sound)
+    pidog sleep                      Sieste : couché, servos relâchés ; daemon et
+                                     stream restent actifs (réveil : « PiDog »)
     pidog status                     Affiche l'état (daemon / robot / stream)
-    pidog agent cli [--debug]        CLI texte (utilise le daemon si prêt)
+    pidog agent cli [--voice]        CLI texte (utilise le daemon si prêt)
+                                     --voice : réponses prononcées (Flip 4)
+                                     --voice-profile : glados|tom|siwis|espeak
     pidog agent stream               Stream vocal (démarre le robot si besoin)
     pidog agent stream --voice-only  Mode vocal pur, sans robot
     pidog my_dog                     Affiche le proxy chien (débug)
@@ -23,62 +32,133 @@ PIDOG_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PIDOG_ROOT))
 os.environ["PYTHONPATH"] = str(PIDOG_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")
 
-from pidog import start, stop, status, my_dog, get_pidog
+from pidog import start, stop, status, is_ready, my_dog, get_pidog
 
 AGENT_DIR = PIDOG_ROOT / "extensions" / "pidog-agent"
 STREAM_SCRIPT = AGENT_DIR / "stream" / "agent_stream.py"
 CLI_SCRIPT = AGENT_DIR / "cli" / "agent_cli.py"
-STREAM_SERVICE = "pidog-agent-stream.service"
+# Seuls les process Python qui EXÉCUTENT le script : un simple « -f
+# agent_stream.py » tuait aussi un shell, un éditeur ou une session SSH dont la
+# ligne de commande contenait ce nom.
+STREAM_PATTERN = r"^\S*python[0-9.]*\s+(\S+/)?agent_stream\.py"
 
 
-def _systemctl(action, unit):
+def _stop_stream():
+    """Arrête l'agent vocal (lancé par `pidog start --stream`, pas par systemd)."""
     try:
         res = subprocess.run(
-            ["systemctl", action, unit], capture_output=True, text=True, timeout=10
+            ["pkill", "-TERM", "-f", STREAM_PATTERN], capture_output=True, timeout=10
         )
         return res.returncode == 0
     except Exception:
         return False
 
 
-def _stop_stream():
-    """Arrête le stream systemd ET l'éventuel lancement direct (fallback)."""
-    ok = _systemctl("stop", STREAM_SERVICE)
+def _stream_running():
     try:
-        subprocess.run(["pkill", "-TERM", "-f", "agent_stream.py"], capture_output=True)
+        res = subprocess.run(
+            ["pgrep", "-f", STREAM_PATTERN], capture_output=True, timeout=5
+        )
+        return res.returncode == 0
     except Exception:
-        pass
-    return ok
+        return False
+
+
+def _start_stream(tag):
+    """Démarre l'agent vocal une seule fois (process détaché, pas de systemd).
+
+    Il est lancé par pidog-sound au réveil (double clap) et arrêté par
+    `pidog stop` (sommeil profond).
+    """
+    if _stream_running():
+        print(f"[{tag}] Stream vocal déjà actif.", flush=True)
+        return
+    print(f"[{tag}] Démarrage de l'agent vocal.", flush=True)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = (
+        str(PIDOG_ROOT) + os.pathsep + str(AGENT_DIR) + os.pathsep
+        + env.get("PYTHONPATH", "")
+    )
+    # Session audio de l'utilisateur : sans elles, le stream lancé depuis un
+    # service système (pidog-sound) n'atteint pas PulseAudio/Bluetooth.
+    uid = os.getuid()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    env.setdefault("PULSE_SERVER", f"unix:/run/user/{uid}/pulse/native")
+    env.setdefault("LLM_LOCAL_DIR", str(Path.home() / "models" / "llm-local"))
+    subprocess.Popen(
+        [sys.executable, str(STREAM_SCRIPT)],
+        cwd=str(AGENT_DIR),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def cmd_start(args):
-    """pidog start [--stream]"""
+    """pidog start [--stream] [--wake]"""
     want_stream = "--stream" in args
+    want_wake = "--wake" in args
+    look = None
+    for i, arg in enumerate(args):
+        value = None
+        if arg.startswith("--look="):
+            value = arg.split("=", 1)[1]
+        elif arg == "--look" and i + 1 < len(args):
+            value = args[i + 1]
+        if value is not None:
+            try:
+                look = float(value)
+            except ValueError:
+                print(f"[pidog start] --look ignoré : {value!r}", flush=True)
+    if want_wake:
+        # Le modèle Piper met ≈ 10 s à charger : on le lance dès le clap, en
+        # parallèle de l'init des servos, pour que l'annonce enchaîne
+        # directement après les étirements.
+        try:
+            import threading
+            from pidog.greeting import prepare_voice
+
+            threading.Thread(target=prepare_voice, name="pidog-voice-preload",
+                             daemon=True).start()
+        except Exception as exc:
+            print(f"[pidog start] préchargement voix impossible : {exc}", flush=True)
     print("[pidog start] Initialisation du service partagé (robot GPIO + socket Unix).", flush=True)
     if not start(auto_start_robot=True):
         return 1
 
+    if want_wake:
+        print("[pidog start] Réveil du chien...", flush=True)
+        try:
+            from pidog.wake import wake
+
+            wake(look_direction=look)
+        except Exception as exc:
+            print(f"[pidog start] Échec du réveil : {exc}", flush=True)
+            return 1
+        print("[pidog start] Chien réveillé (assis, LED verte).", flush=True)
+
     if want_stream:
         print("[pidog start] Lancement du stream vocal...", flush=True)
-        if not _systemctl("start", STREAM_SERVICE):
-            print(
-                f"[pidog start] systemctl {STREAM_SERVICE} indisponible — "
-                "démarrage direct du stream.",
-                flush=True,
-            )
-            env = os.environ.copy()
-            env["PYTHONPATH"] = (
-                str(PIDOG_ROOT) + os.pathsep + str(AGENT_DIR) + os.pathsep
-                + env.get("PYTHONPATH", "")
-            )
-            subprocess.Popen(
-                [sys.executable, str(STREAM_SCRIPT)],
-                cwd=str(AGENT_DIR),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+        _start_stream("pidog start")
     print("[pidog start] Service prêt. Essayez `pidog status` ou `pidog agent cli --debug`.", flush=True)
+    return 0
+
+
+def cmd_wake(_args):
+    """pidog wake — réveille un chien dont le daemon est déjà prêt."""
+    if not is_ready():
+        print("[pidog wake] Le daemon n'est pas prêt — lancez `pidog start`.", flush=True)
+        return 1
+    print("[pidog wake] Réveil du chien...", flush=True)
+    try:
+        from pidog.wake import wake
+
+        wake()
+    except Exception as exc:
+        print(f"[pidog wake] Échec : {exc}", flush=True)
+        return 1
+    print("[pidog wake] Chien réveillé (assis, LED verte).", flush=True)
     return 0
 
 
@@ -99,15 +179,39 @@ def cmd_stop(args):
     return 0
 
 
+def cmd_sleep(_args):
+    """pidog sleep — sieste : couché, tête au centre, servos relâchés (PWM 0).
+
+    Le daemon et le stream vocal restent actifs : « PiDog » relance la
+    discussion, et la prochaine commande réactive les servos. Pour tout
+    relâcher (sommeil profond, réveil par double clap) : `pidog stop`.
+    """
+    if not is_ready():
+        print("[pidog sleep] Daemon non prêt — rien à coucher.", flush=True)
+        return 1
+    print("[pidog sleep] Sieste : couché, servos relâchés...", flush=True)
+    try:
+        reply = get_pidog().nap()
+    except Exception as exc:
+        print(f"[pidog sleep] Échec : {exc}", flush=True)
+        return 1
+    if not reply.get("ok"):
+        print(f"[pidog sleep] Échec : {reply.get('error')}", flush=True)
+        return 1
+    print("[pidog sleep] Chien en sieste — dites « PiDog » pour discuter.", flush=True)
+    return 0
+
+
 def cmd_status(_args):
     print(f"pidog : {status()}", flush=True)
     return 0
 
 
 def cmd_agent(args):
-    """pidog agent cli [--debug] | stream [--voice-only]"""
+    """pidog agent cli [--voice] [--voice-profile P] [--debug] | stream"""
     if not args:
-        print("Usage: pidog agent cli [--debug] | stream [--voice-only]")
+        print("Usage: pidog agent cli [--voice] [--voice-profile glados|tom|siwis|espeak] "
+              "[--debug] | stream [--voice-only]")
         return 2
     sub = args[0]
     rest = args[1:]
@@ -129,26 +233,7 @@ def cmd_agent(args):
                     "quand même en mode dégradé.",
                     flush=True,
                 )
-        if not _systemctl("start", STREAM_SERVICE):
-            print(
-                f"[pidog agent stream] systemctl {STREAM_SERVICE} indisponible — "
-                "démarrage direct.",
-                flush=True,
-            )
-            env = os.environ.copy()
-            env["PYTHONPATH"] = (
-                str(PIDOG_ROOT) + os.pathsep + str(AGENT_DIR) + os.pathsep
-                + env.get("PYTHONPATH", "")
-            )
-            subprocess.Popen(
-                [sys.executable, str(STREAM_SCRIPT)],
-                cwd=str(AGENT_DIR),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        else:
-            print(f"[pidog agent stream] {STREAM_SERVICE} démarré.", flush=True)
+        _start_stream("pidog agent stream")
         return 0
 
     print(f"Sous-commande inconnue : {sub}")
@@ -171,15 +256,19 @@ def main():
     args = sys.argv[1:]
     if not args:
         print("Usage: pidog <commande> [options]")
-        print("Commandes : start, stop, status, agent cli/stream, my_dog")
+        print("Commandes : start, wake, sleep, stop, status, agent cli/stream, my_dog")
         print("Exemple : pidog start --stream")
         return 1
 
     cmd, remaining = args[0], args[1:]
     if cmd == "start":
         return cmd_start(remaining)
+    if cmd == "wake":
+        return cmd_wake(remaining)
     if cmd == "stop":
         return cmd_stop(remaining)
+    if cmd == "sleep":
+        return cmd_sleep(remaining)
     if cmd == "status":
         return cmd_status(remaining)
     if cmd == "agent":

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+os.environ.setdefault("SDL_AUDIODRIVER", "pulseaudio")
 import sys
 from time import sleep, time
 from multiprocessing import Process, Value, Lock
@@ -12,7 +13,45 @@ from .rgb_strip import RGBStrip
 from .sound_direction import SoundDirection
 from .dual_touch import DualTouch
 import warnings
+import contextlib
 warnings.filterwarnings("ignore") # ignore warnings for pygame # not work
+
+# Démarrage « doux » (aucun servo alimenté à l'init) : ABANDONNÉ par défaut.
+# Le premier mouvement alimentait alors les 8 servos de pattes AU MÊME INSTANT :
+# l'appel de courant faisait chuter la tension (« Undervoltage detected »),
+# jusqu'à faire redémarrer le Pi en plein étirement (2026-12-03). On garde
+# l'init officielle SunFounder : servos alimentés UN PAR UN (0,15 s d'écart),
+# justement prévue « in case of sudden huge current, pulling down the power
+# supply voltage ». PIDOG_SOFT_INIT=1 pour réactiver l'ancien essai.
+SOFT_INIT = os.getenv("PIDOG_SOFT_INIT", "0").strip().lower() in ("1", "true", "yes", "on")
+LEGS_INIT_ORDER = [0, 2, 4, 6, 1, 3, 5, 7]   # ordre officiel SunFounder
+
+
+@contextlib.contextmanager
+def _soft_servo_init(enabled=True):
+    if not enabled:
+        yield
+        return
+    import robot_hat.robot as _robot_mod
+    from robot_hat.servo import Servo as _Servo
+    import time as _time_mod
+
+    class _NoSleepTime:
+        time = staticmethod(_time_mod.time)
+
+        @staticmethod
+        def sleep(_seconds):
+            return None
+
+    orig_angle = _Servo.angle
+    orig_time = _robot_mod.time
+    _Servo.angle = lambda self, angle: None
+    _robot_mod.time = _NoSleepTime
+    try:
+        yield
+    finally:
+        _Servo.angle = orig_angle
+        _robot_mod.time = orig_time
 
 ''' servos order
                      4,
@@ -167,12 +206,13 @@ class Pidog():
         try:
             debug(f"config_file: {config_file}")
             debug("robot_hat init ... ", end='', flush=True)
-            self.legs = Robot(pin_list=leg_pins, name='legs', init_angles=leg_init_angles, init_order=[
-                            0, 2, 4, 6, 1, 3, 5, 7], db=config_file)
-            self.head = Robot(pin_list=head_pins, name='head',
-                            init_angles=head_init_angles, db=config_file)
-            self.tail = Robot(pin_list=tail_pin, name='tail',
-                            init_angles=tail_init_angle, db=config_file)
+            with _soft_servo_init(SOFT_INIT):
+                self.legs = Robot(pin_list=leg_pins, name='legs', init_angles=leg_init_angles,
+                                  init_order=LEGS_INIT_ORDER, db=config_file)
+                self.head = Robot(pin_list=head_pins, name='head',
+                                init_angles=head_init_angles, db=config_file)
+                self.tail = Robot(pin_list=tail_pin, name='tail',
+                                init_angles=tail_init_angle, db=config_file)
             # add thread
             self.thread_list.extend(["legs", "head", "tail"])
             # via
@@ -187,6 +227,14 @@ class Pidog():
             self.legs_thread_lock = threading.Lock()
             self.head_thread_lock = threading.Lock()
             self.tail_thread_lock = threading.Lock()
+            # Un mouvement de tête/queue est retiré de la file AVANT d'être
+            # exécuté : sans ces drapeaux, wait_all_done() rendait la main
+            # pendant le mouvement, et un relâchement des servos était aussitôt
+            # annulé par la fin du mouvement (tête tenue -> tremblement).
+            self.head_busy = False
+            self.tail_busy = False
+            self.head_move_seq = 0
+            self.tail_move_seq = 0
 
             self.legs_actions_coords_buffer = []
 
@@ -243,8 +291,11 @@ class Pidog():
             self.ears = SoundDirection()
             # self.sound_direction = -1
             debug("done")
-        except:
-            error("fail")
+        except Exception as e:
+            # Typiquement « GPIO busy » : GPIO6 encore tenu par pidog-sound.
+            # Le daemon de service retente l'ouverture en fond (service.py).
+            self.ears = None
+            error(f"fail ({type(e).__name__}: {e})")
 
         try:
             debug("sound_effect init ... ", end='', flush=True)
@@ -259,13 +310,12 @@ class Pidog():
         self.sensory_lock = Lock()
 
         self.exit_flag = False
+        # La micro-stabilisation automatique de la tete peut etre coupee
+        # pendant le reveil : son aller-retour [5,5,5] -> [0,0,0] est percu
+        # comme un petit tremblement au demarrage.
+        self.auto_stable = True
         self.action_threads_start()
         self.sensory_process_start()
-        # Stabilisation tete au demarrage (fix vibration servo)
-        try:
-            self.stable()
-        except Exception:
-            pass
 
     def read_distance(self):
         return round(self.distance.value, 2)
@@ -298,11 +348,6 @@ class Pidog():
                 self.action_threads_start()
             
             self.stop_and_lie()
-            # Stabilisation tete avant arret (fix vibration)
-            try:
-                self.stable()
-            except Exception:
-                pass
             self.close_all_thread()
 
             self.legs_thread.join()
@@ -402,16 +447,22 @@ class Pidog():
                 with self.head_thread_lock:
                     self.head_current_angles = list.copy(self.head_action_buffer[0])
                     self.head_action_buffer.pop(0)
+                    self.head_busy = True
                 # Release lock after copying data before the next operations
                 _angles = list.copy(self.head_current_angles)
                 _angles[0] = self.limit(self.HEAD_YAW_MIN, self.HEAD_YAW_MAX, _angles[0])
                 _angles[1] = self.limit(self.HEAD_ROLL_MIN, self.HEAD_ROLL_MAX, _angles[1])
                 _angles[2] = self.limit(self.HEAD_PITCH_MIN, self.HEAD_PITCH_MAX, _angles[2])
                 _angles[2] += self.HEAD_PITCH_OFFSET
-                self.head.servo_move(_angles, self.head_speed)
+                try:
+                    self.head.servo_move(_angles, self.head_speed)
+                finally:
+                    self.head_busy = False
+                    self.head_move_seq += 1
             except IndexError:
                 sleep(0.001)
             except Exception as e:
+                self.head_busy = False
                 error(f'\r_head_action_thread Exception:{e}')
                 break
 
@@ -422,11 +473,17 @@ class Pidog():
                 with self.tail_thread_lock:
                     self.tail_current_angles = list.copy(self.tail_action_buffer[0])
                     self.tail_action_buffer.pop(0)
+                    self.tail_busy = True
                 # Release lock after copying data before the next operations
-                self.tail.servo_move(self.tail_current_angles, self.tail_speed)
+                try:
+                    self.tail.servo_move(self.tail_current_angles, self.tail_speed)
+                finally:
+                    self.tail_busy = False
+                    self.tail_move_seq += 1
             except IndexError:
                 sleep(0.001)
             except Exception as e:
+                self.tail_busy = False
                 error(f'\r_tail_action_thread Exception:{e}')
                 break
 
@@ -537,11 +594,14 @@ class Pidog():
         self.legs_speed = speed
         with self.legs_thread_lock:
             self.legs_action_buffer += target_angles
-        # Stabilisation tete apres mouvement jambes (evite vibration post-stand/sit)
-        try:
-            self.stable()
-        except Exception:
-            pass
+        # Stabilisation tete apres mouvement jambes (evite vibration post-stand/sit).
+        # Peut etre coupee pendant le reveil via set_auto_stable(False) pour
+        # ne pas ajouter de micro-mouvement de tete.
+        if getattr(self, "auto_stable", True):
+            try:
+                self.stable()
+            except Exception:
+                pass
         
     def head_rpy_to_angle(self, target_yrp, roll_comp=0, pitch_comp=0):
         yaw, roll, pitch = target_yrp
@@ -567,12 +627,23 @@ class Pidog():
         # Micro-mouvement de stabilisation pour casser la resonance du servo
         # de tete. La tete est lourde (inertie) : le servo depasse la cible
         # (overshoot), corrige en sens inverse, et le cycle peut s'auto-entretenir.
-        # Ce micro-mouvement lent renvoie la tete sur [0,0,0] et dissipe l'energie.
+        # Ce micro-mouvement renvoie la tete sur [0,0,0] et dissipe l'energie.
         try:
-            self.head_move([[5, 5, 5], [0, 0, 0]], speed=10)
+            self.head_move([[5, 5, 5], [0, 0, 0]], speed=30)
             self.wait_all_done()
         except Exception:
             pass
+
+    def set_auto_stable(self, enabled=True):
+        """Active ou coupe la micro-stabilisation automatique de la tete.
+
+        Le reveil la coupe le temps de la sequence : l'aller-retour
+        [5,5,5] -> [0,0,0] ajoute un petit mouvement de tete a chaque
+        mouvement de jambes, ce qui ressemble a un tremblement. Les autres
+        actions conservent la stabilisation.
+        """
+        self.auto_stable = bool(enabled)
+        return self.auto_stable
 
     def head_move_raw(self, target_angles, immediately=True, speed=50):
         if immediately == True:
@@ -656,7 +727,8 @@ class Pidog():
             self.wait_all_done()
             sleep(0.1)
             # Fix vibration : stabilisation apres retour position
-            self.stable()
+            if getattr(self, "auto_stable", True):
+                self.stable()
         except Exception as e:
             error(f'\rstop_and_lie error:{e}')
 
@@ -985,6 +1057,20 @@ class Pidog():
         except Exception as e:
             error(f"do_action:{e}")
 
+    def energize_legs(self, delay=0.15):
+        """Réalimente les pattes UN SERVO À LA FOIS, à leur position connue.
+
+        Après une sieste (PWM coupé), le prochain mouvement alimenterait les
+        8 servos d'un coup : pic de courant, chute de tension. Même méthode
+        que l'init officielle SunFounder.
+        """
+        legs = self.legs
+        for i in LEGS_INIT_ORDER:
+            legs.servo_list[i].angle(
+                legs.direction[i] * (legs.origin_positions[i]
+                                     + legs.servo_positions[i] + legs.offset[i]))
+            sleep(delay)
+
     def wait_legs_done(self):
         while not self.is_legs_done():
             sleep(0.001)
@@ -1006,10 +1092,13 @@ class Pidog():
         return not bool(len(self.legs_action_buffer) > 0)
 
     def is_head_done(self):
-        return not bool(len(self.head_action_buffer) > 0)
+        # File vide ET mouvement en cours terminé (voir head_busy).
+        return not (len(self.head_action_buffer) > 0
+                    or getattr(self, "head_busy", False))
 
     def is_tail_done(self):
-        return not bool(len(self.tail_action_buffer) > 0)
+        return not (len(self.tail_action_buffer) > 0
+                    or getattr(self, "tail_busy", False))
 
     def is_all_done(self):
         return self.is_legs_done() and self.is_head_done() and self.is_tail_done()
