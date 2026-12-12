@@ -7,6 +7,7 @@ backups/*
 
 # Secrets — ne jamais committer
 .env
+.secrets
 __pycache__/
 
 # Fichiers d'échange des éditeurs : un swap de .env contient des secrets
@@ -25,3 +26,11 @@ extensions/pidog-agent/models/
 
 # Base mémoire locale (runtime, contient des données perso) — jamais committée
 data/
+
+# Photos de référence pour la reconnaissance faciale : données biométriques
+visages_connus/
+
+# Répliques audio (ex. voix Warcraft) : fichiers sous droits, fournis par
+# l'utilisateur — jamais committés (seul le README du dossier l'est).
+sounds/clips/*
+!sounds/clips/README.md
