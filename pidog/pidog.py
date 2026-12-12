@@ -2,7 +2,7 @@
 import os
 os.environ.setdefault("SDL_AUDIODRIVER", "pulseaudio")
 import sys
-from time import sleep, time
+from time import sleep, time, monotonic
 from multiprocessing import Process, Value, Lock
 import threading
 import numpy as np
@@ -15,6 +15,12 @@ from .dual_touch import DualTouch
 import warnings
 import contextlib
 warnings.filterwarnings("ignore") # ignore warnings for pygame # not work
+
+# Ultrason à la demande (voir _ultrasonic_thread).
+ULTRASONIC_IDLE_AFTER = 5.0      # s sans read_distance() -> capteur en veille
+ULTRASONIC_IDLE_POLL = 0.2       # s entre deux vérifications en veille
+ULTRASONIC_ACTIVE_PERIOD = 0.05  # s entre deux mesures quand on lit la distance
+ULTRASONIC_WAKE_TIMEOUT = 0.5    # s d'attente max d'une mesure fraîche au réveil
 
 # Démarrage « doux » (aucun servo alimenté à l'init) : ABANDONNÉ par défaut.
 # Le premier mouvement alimentait alors les 8 servos de pattes AU MÊME INSTANT :
@@ -305,6 +311,10 @@ class Pidog():
             error("fail")
 
         self.distance = Value('f', -1.0)
+        # Mesure ultrason à la demande : instant (monotonic) du dernier
+        # read_distance() et compteur de mesures, partagés avec le fils.
+        self._distance_demand = Value('d', 0.0)
+        self._distance_seq = Value('i', 0)
 
         self.sensory_process = None
         self.sensory_lock = Lock()
@@ -318,6 +328,16 @@ class Pidog():
         self.sensory_process_start()
 
     def read_distance(self):
+        now = monotonic()
+        was_idle = now - self._distance_demand.value > ULTRASONIC_IDLE_AFTER
+        self._distance_demand.value = now
+        if was_idle:
+            # Le capteur était en veille : la valeur stockée est périmée, on
+            # attend la prochaine mesure (une lecture dure au plus ~0,2 s).
+            seq = self._distance_seq.value
+            deadline = now + ULTRASONIC_WAKE_TIMEOUT
+            while self._distance_seq.value == seq and monotonic() < deadline:
+                sleep(0.01)
         return round(self.distance.value, 2)
 
     # action related: legs,head,tail,imu,rgb_strip
@@ -660,19 +680,29 @@ class Pidog():
             self.tail_action_buffer += target_angles
         
     # ultrasonic
-    def _ultrasonic_thread(self, distance_addr, lock):
+    def _ultrasonic_thread(self, distance_addr, lock, demand, seq):
         # Boucle de mesure, exécutée directement par le processus sensoriel.
         # Si le père (daemon) meurt sans nous tuer (SIGKILL), on s'arrête pour
         # rendre le GPIO D0/D1 : sinon le prochain démarrage échoue.
+        #
+        # Ultrasonic.read() attend l'écho en boucle active (jusqu'à 17 ms x 10
+        # tentatives sans obstacle) : mesurer en continu brûlait ~90 % d'un
+        # cœur, jour et nuit. On ne mesure donc que si read_distance() a été
+        # appelé dans les ULTRASONIC_IDLE_AFTER dernières secondes.
         parent_pid = os.getppid()
         errors = 0
         while os.getppid() == parent_pid:
+            if monotonic() - demand.value > ULTRASONIC_IDLE_AFTER:
+                sleep(ULTRASONIC_IDLE_POLL)
+                continue
             try:
                 with lock:
                     val = round(float(self.ultrasonic.read()), 2)
                     distance_addr.value = val
+                with seq.get_lock():
+                    seq.value += 1
                 errors = 0
-                sleep(0.01)
+                sleep(ULTRASONIC_ACTIVE_PERIOD)
             except Exception as e:
                 # Erreur passagère : on réessaie au lieu d'abandonner le
                 # capteur (l'ancien `break` figeait la distance à jamais).
@@ -682,7 +712,7 @@ class Pidog():
                 sleep(0.1)
 
     # sensory_process : ultrasonic
-    def sensory_process_work(self, distance_addr, lock):
+    def sensory_process_work(self, distance_addr, lock, demand, seq):
         # Le fils forké hérite des gestionnaires de signaux du père (le daemon
         # de service intercepte SIGTERM pour un arrêt propre) : on rétablit le
         # comportement par défaut pour que terminate() le tue vraiment.
@@ -707,14 +737,16 @@ class Pidog():
         # multiprocessing termine alors le fils aussitôt (code 0) : zombie,
         # et distance figée à -1.
         if 'ultrasonic' in self.thread_list:
-            self._ultrasonic_thread(distance_addr, lock)
+            self._ultrasonic_thread(distance_addr, lock, demand, seq)
 
     def sensory_process_start(self):
         if self.sensory_process != None:
             self.sensory_process.terminate()
         self.sensory_process = Process(name='sensory_process',
                                          target=self.sensory_process_work,
-                                         args=(self.distance, self.sensory_lock))
+                                         args=(self.distance, self.sensory_lock,
+                                               self._distance_demand,
+                                               self._distance_seq))
         self.sensory_process.start()
 
     # reset: stop, stop_and_lie
