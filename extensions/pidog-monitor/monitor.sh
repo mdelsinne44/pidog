@@ -20,7 +20,7 @@
 #   3. reboot, en dernier ressort, avec budget et garde-fous (jamais en boucle).
 #
 # Le monitor ne démarre JAMAIS pidog.service, pidog-agent-stream.service ni
-# pidog-stream.service : il ne fait que constater leur état
+# pidog-camera.service : il ne fait que constater leur état
 # (`systemctl is-active`). La voix reste lancée à la main / par son propre
 # service, c'est un choix explicite.
 #
@@ -63,7 +63,19 @@ REBOOT_MIN_UPTIME="${MON_REBOOT_MIN_UPTIME:-900}"
 REBOOT_MAX_DAY="${MON_REBOOT_MAX_DAY:-3}"
 ACTION_TIMEOUT="${MON_ACTION_TIMEOUT:-20}"
 
+# Mot de passe sudo (facultatif) : si MON_SUDO_PASS est renseigné
+# (~/.config/pidog/monitor.env, chmod 600), les actions de réparation sont
+# lancées en `sudo -S` non interactif. Sinon on retombe sur `sudo -n`
+# (nécessite alors un sudoers NOPASSWD pour ces commandes).
+SUDO_PASS="${MON_SUDO_PASS:-}"
+if [ -n "$SUDO_PASS" ]; then
+    SUDO=(sudo -S -p '')
+else
+    SUDO=(sudo -n)
+fi
+
 WIFI_DEV="${MON_WIFI_DEV:-wlan0}"
+ETH_DEV="${MON_ETH_DEV:-eth0}"
 WIFI_PROFILE="${MON_WIFI_PROFILE:-}"
 # Repli « provision » : recrée le profil Wi-Fi (SSID + clé) s'il a disparu de
 # NetworkManager. Renseigné via ~/.config/pidog/monitor.env (chmod 600).
@@ -140,7 +152,9 @@ is_active() { systemctl -q is-active "$1" 2>/dev/null; }
 # ------------------------------------------------------ état / budgets ------
 total_actions() {
     local since=$(( $(date +%s) - 3600 ))
-    awk -F'\t' -v s="$since" '$1 >= s { c++ } END { print c + 0 }' "$AUDIT" 2>/dev/null
+    # Les lignes « refus/… » (budget atteint) ne comptent PAS comme des actions :
+    # sinon un refus en entraîne un autre et le budget ne se libère jamais.
+    awk -F'\t' -v s="$since" '$1 >= s && $2 !~ /^refus\// { c++ } END { print c + 0 }' "$AUDIT" 2>/dev/null
 }
 
 action_count() {         # $1 = action, $2 = fenêtre (s)
@@ -272,6 +286,12 @@ wifi_state() {
         | awk -F: -v d="$WIFI_DEV" '$1 == d { print $2; exit }'
 }
 
+# Un lien filaire actif rend le Wi-Fi non critique : il est normal qu'il soit
+# coupé (dispatcher NetworkManager) et il ne faut ni le réparer ni rebooter.
+wired_up() {
+    [ "$(cat "/sys/class/net/$ETH_DEV/carrier" 2>/dev/null)" = "1" ]
+}
+
 wifi_profile_current() {
     nmcli -t -f GENERAL.CONNECTION dev show "$WIFI_DEV" 2>/dev/null \
         | sed 's/^GENERAL.CONNECTION://'
@@ -314,8 +334,11 @@ verify_ssh() {
     fi
     case "$(ssh_banner)" in
         SSH-*) return 0 ;;
-        *)     return 1 ;;
     esac
+    # Une bannière peut dépasser le timeout pendant un gel système ou une
+    # forte charge. Si le service sshd est actif, on ne considère PAS SSH en
+    # panne : sinon le monitor le redémarre et tue les sessions en cours.
+    systemctl is-active --quiet ssh 2>/dev/null
 }
 
 verify_tailscale() {
@@ -346,7 +369,11 @@ check_network() {
     # rfkill : un Wi-Fi soft-bloqué ne remontera jamais tout seul.
     if command -v rfkill >/dev/null 2>&1; then
         if rfkill_soft_blocked; then
-            record "reseau:rfkill" 0 important "Wi-Fi soft-bloqué (rfkill)"
+            if wired_up; then
+                record "reseau:rfkill" 1 info "Wi-Fi soft-bloqué (rfkill, $ETH_DEV actif)"
+            else
+                record "reseau:rfkill" 0 important "Wi-Fi soft-bloqué (rfkill)"
+            fi
         else
             record "reseau:rfkill" 1 info "Wi-Fi non bloqué"
         fi
@@ -364,12 +391,22 @@ check_network() {
                 [ -n "$cur" ] && printf '%s' "$cur" > "$WIFI_PROFILE_FILE" 2>/dev/null
                 ;;
             disconnected|"")
-                WIFI_OK=0
-                record "reseau:wifi" 0 critical "$WIFI_DEV déconnecté"
+                if wired_up; then
+                    WIFI_OK=1
+                    record "reseau:wifi" 1 info "$WIFI_DEV désactivé ($ETH_DEV actif)"
+                else
+                    WIFI_OK=0
+                    record "reseau:wifi" 0 critical "$WIFI_DEV déconnecté"
+                fi
                 ;;
             *)
-                WIFI_OK=0
-                record "reseau:wifi" 0 critical "$WIFI_DEV état: $ws"
+                if wired_up; then
+                    WIFI_OK=1
+                    record "reseau:wifi" 1 info "$WIFI_DEV état: $ws ($ETH_DEV actif)"
+                else
+                    WIFI_OK=0
+                    record "reseau:wifi" 0 critical "$WIFI_DEV état: $ws"
+                fi
                 ;;
         esac
     else
@@ -515,16 +552,16 @@ run_action() {           # $1 action, $2 source, $3 raison
     else
         [ "$(total_actions)" -lt "$MAX_ACTIONS_HOUR" ] || {
             emit "action $action refusée : budget ${MAX_ACTIONS_HOUR}/h atteint"
-            audit "$action" 0 "$source" "budget horaire"
+            audit "refus/$action" 0 "$source" "budget horaire"
             return 1; }
         [ "$(action_count "$action" 3600)" -lt "$PER_ACTION_HOUR" ] || {
             emit "action $action refusée : ${PER_ACTION_HOUR}/h déjà tentées"
-            audit "$action" 0 "$source" "budget par action"
+            audit "refus/$action" 0 "$source" "budget par action"
             return 1; }
     fi
 
     case "$action" in
-        rfkill_unblock)    cmd=(sudo -n rfkill unblock wifi) ;;
+        rfkill_unblock)    cmd=("${SUDO[@]}" rfkill unblock wifi) ;;
         wifi_reapply)      cmd=(nmcli dev reapply "$WIFI_DEV") ;;
         wifi_provision)
             if [ -z "$WIFI_SSID" ] || [ -z "$WIFI_PSK" ]; then
@@ -536,20 +573,20 @@ run_action() {           # $1 action, $2 source, $3 raison
             cmd=(nmcli -w 25 device wifi connect "$WIFI_SSID" password "$WIFI_PSK" ifname "$WIFI_DEV")
             ;;
         wifi_up)           cmd=(nmcli -w 20 con up id "$WIFI_PROFILE") ;;
-        nm_restart)        cmd=(sudo -n systemctl restart NetworkManager) ;;
-        dns_restart)       cmd=(sudo -n systemctl restart systemd-resolved) ;;
-        tailscale_restart) cmd=(sudo -n systemctl restart tailscaled) ;;
+        nm_restart)        cmd=("${SUDO[@]}" systemctl restart NetworkManager) ;;
+        dns_restart)       cmd=("${SUDO[@]}" systemctl restart systemd-resolved) ;;
+        tailscale_restart) cmd=("${SUDO[@]}" systemctl restart tailscaled) ;;
         tailscale_up)
-            cmd=(sudo -n tailscale up --timeout=15s)
+            cmd=("${SUDO[@]}" tailscale up --timeout=15s)
             if [ -r "$TS_AUTHKEY_FILE" ]; then
-                cmd=(sudo -n tailscale up --timeout=15s \
+                cmd=("${SUDO[@]}" tailscale up --timeout=15s \
                      --auth-key="file:$TS_AUTHKEY_FILE")
             fi
             ;;
-        ssh_restart)       cmd=(sudo -n systemctl restart ssh) ;;
-        bluetooth_restart) cmd=(sudo -n systemctl restart bluetooth) ;;
+        ssh_restart)       cmd=("${SUDO[@]}" systemctl restart ssh) ;;
+        bluetooth_restart) cmd=("${SUDO[@]}" systemctl restart bluetooth) ;;
         audio_restart)     cmd=(pulseaudio --start) ;;
-        reboot)            cmd=(sudo -n reboot) ;;
+        reboot)            cmd=("${SUDO[@]}" reboot) ;;
     esac
 
     if [ "$DRY_RUN" = 1 ]; then
@@ -560,7 +597,11 @@ run_action() {           # $1 action, $2 source, $3 raison
         return 0
     fi
 
-    out=$(timeout "$ACTION_TIMEOUT" "${cmd[@]}" 2>&1)
+    if [ -n "$SUDO_PASS" ] && [ "${cmd[0]:-}" = "sudo" ]; then
+        out=$(printf '%s\n' "$SUDO_PASS" | timeout "$ACTION_TIMEOUT" "${cmd[@]}" 2>&1)
+    else
+        out=$(timeout "$ACTION_TIMEOUT" "${cmd[@]}" 2>&1)
+    fi
     rc=$?
     emit "réparation $action ($source) → rc=$rc${out:+ | $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)}"
     audit "$action" "$([ "$rc" -eq 0 ] && echo 1 || echo 0)" "$source" \
@@ -738,11 +779,12 @@ run_checks() {
     HW_BAD=0
 
     # Pi headless : pas de lightdm ni de x11vnc — inutile de les scruter.
-    # pidog-stream.service (vidéo) remplace l'ancien pidog-agent-stream.service.
+    # pidog-camera.service (vidéo) remplace l'ancien pidog-stream.service.
     check_service ssh.service critical
     check_service NetworkManager.service critical
     check_service tailscaled.service optional
-    check_service pidog-stream.service optional
+    check_service pidog-camera.service optional
+    check_service pidog-sound.service optional
     check_service pidog.service expected-off
     check_hardware
     check_network
@@ -762,7 +804,7 @@ run_checks() {
 repair_pass() {
     [ "$REPAIR_ENABLED" = 1 ] || return 0
 
-    if [ "$WIFI_OK" -eq 0 ] && command -v nmcli >/dev/null 2>&1; then
+    if [ "$WIFI_OK" -eq 0 ] && command -v nmcli >/dev/null 2>&1 && ! wired_up; then
         if repair_wifi; then
             WIFI_OK=1          # sinon repair_net serait sauté à ce passage
         else
@@ -832,9 +874,9 @@ main() {
         # WAN/DNS injoignable alors que le LAN répond est une panne FAI :
         # redémarrer la Pi n'y changerait rien.
         if ai_needed && [ "$REBOOT_ENABLED" = 1 ] && [ "$REPAIR_ENABLED" = 1 ] \
-           && { [ "$WIFI_OK" -eq 0 ] || [ "$LAN_OK" -eq 0 ] \
+           && { { [ "$WIFI_OK" -eq 0 ] && ! wired_up; } || [ "$LAN_OK" -eq 0 ] \
                 || [ "$SSH_OK" -eq 0 ]; } \
-           && { { [ "$WIFI_OK" -eq 0 ] && prev_ko "reseau:wifi=0"; } \
+           && { { [ "$WIFI_OK" -eq 0 ] && ! wired_up && prev_ko "reseau:wifi=0"; } \
                 || { [ "$LAN_OK" -eq 0 ] && prev_ko "reseau:lan=0"; } \
                 || { [ "$SSH_OK" -eq 0 ] && prev_ko "reseau:ssh=0"; }; }; then
             run_action reboot auto "domaines critiques KO sur 2 passages après réparations + IA" || true

@@ -49,7 +49,7 @@ setup() {
     done
     echo inactive > "$FAKE_STATE/services/pidog.service"
     echo inactive > "$FAKE_STATE/services/pidog-agent-stream.service"
-    echo active   > "$FAKE_STATE/services/pidog-stream.service"
+    echo active   > "$FAKE_STATE/services/pidog-camera.service"
 
     write_fakes
 }
@@ -276,8 +276,11 @@ echo ko           > "$FAKE_STATE/ssh"
 echo Stopped      > "$FAKE_STATE/tailscale"
 printf '#!/bin/bash\nprintf "ssh_restart\\t0.9\\tstub\\tssh muet\\n"\n' > "$T/ai-stub"
 chmod +x "$T/ai-stub"
-run_mon check
-check "ssh_restart exécuté par l'IA" "audit_action ssh_restart ia"
+# Les réparations auto de ce scénario (wifi, nm, ssh, tailscale…) épuisent
+# à elles seules le budget par défaut de 6/h : on le relève pour tester l'IA.
+MON_MAX_ACTIONS_HOUR=20 run_mon check
+check "ssh_restart exécuté par l'IA" \
+    "awk -F'\t' '\$2 == \"ssh_restart\" && \$3 == 1 && \$4 == \"ia\" { f = 1 } END { exit !f }' '$MON_STATE_DIR/audit.tsv'"
 check "décision IA auditée" "audit_action ai_call"
 teardown
 

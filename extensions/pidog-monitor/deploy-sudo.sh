@@ -6,8 +6,8 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 
-echo "== 1/3 pidog-stream.service : creds déplacées vers EnvironmentFile =="
-UNIT=/etc/systemd/system/pidog-stream.service
+echo "== 1/3 pidog-camera.service : creds déplacées vers EnvironmentFile =="
+UNIT=/etc/systemd/system/pidog-camera.service
 if grep -q '^Environment=STREAM_USER=' "$UNIT"; then
     sed -i \
         -e '/^Environment=STREAM_USER=/d' \
@@ -19,8 +19,8 @@ else
     echo "déjà en ordre (aucune ligne STREAM_USER en clair)"
 fi
 systemctl daemon-reload
-systemctl restart pidog-stream.service
-echo "pidog-stream.service : $(systemctl is-active pidog-stream.service)"
+systemctl restart pidog-camera.service
+echo "pidog-camera.service : $(systemctl is-active pidog-camera.service)"
 
 echo "== 2/3 pidog-monitor : réinstallation des unités (EnvironmentFile monitor.env) =="
 cd "$HERE" && ./install.sh

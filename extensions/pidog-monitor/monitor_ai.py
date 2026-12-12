@@ -57,7 +57,7 @@ ACTIONS = {
 }
 FORBIDDEN = {"reboot"}          # jamais proposé par l'IA (sauf --allow-reboot)
 
-DEFAULT_OPENROUTER = "deepseek/deepseek-v4.1-flash-1017,openrouter/free"
+DEFAULT_OPENROUTER = "cohere/north-mini-code:free,recursive/flint-v1.0:free,nvidia/nemotron-3.5-lightning:free,openrouter/free"
 DEFAULT_GEMINI = "gemini-3.5-flash-lite,gemini-3.8-flash"
 DEFAULT_GROQ = "openai/gpt-oss-20b,allam-2-7b"
 
