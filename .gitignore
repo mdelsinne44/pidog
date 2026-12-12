@@ -51,3 +51,6 @@ notes/
 
 # Réglages locaux de Claude Code (permissions propres à ce poste)
 .claude/settings.local.json
+
+# Tubes de notification créés par lgpio dans le dossier courant (runtime)
+.lgd-nfy*
