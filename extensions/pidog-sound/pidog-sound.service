@@ -1,0 +1,49 @@
+[Unit]
+Description=PiDog — veille sonore (double clap) et réveil
+Documentation=file:/home/mdelsinne/pidog/extensions/pidog-sound/README.md
+# Aucune dépendance réseau : la veille doit être active même sans Wi-Fi.
+# Le capteur n'utilise que SPI0 et GPIO6 ; il n'entre pas en conflit avec
+# pidog-camera.service (caméra CSI) ni avec les servos (I2C/PWM).
+After=local-fs.target
+# Évite une boucle serrée si le capteur SPI est absent ou occupé.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=mdelsinne
+Group=mdelsinne
+WorkingDirectory=/home/mdelsinne/pidog
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/home/mdelsinne/pidog
+# Réglages par défaut (modifiables ici) :
+Environment=PIDOG_CLAP_MAX_GAP=1.2
+Environment=PIDOG_CLAP_DEBOUNCE=0.35
+Environment=PIDOG_CLAP_REQUIRED=2
+# Ignore les bruits juste après le réarmement (chien qui se couche,
+# servos qui se relâchent) : sinon faux double clap = réveil immédiat.
+Environment=PIDOG_SOUND_GRACE=6.0
+Environment=PIDOG_SOUND_REARM=1
+# Cycle de sommeil (0 = désactivé) :
+#   sieste après 10 min sans interaction (couché, servos relâchés, agent actif)
+#   sommeil profond après 6 h (agent + daemon arrêtés, réveil = double clap)
+Environment=PIDOG_SOUND_IDLE_TIMEOUT=600
+Environment=PIDOG_SOUND_DEEP_TIMEOUT=21600
+# Lancer l'agent vocal au réveil par double clap.
+Environment=PIDOG_SOUND_STREAM=1
+# Session audio de l'utilisateur, héritée par l'agent vocal s'il est lancé
+# directement (sans systemctl) : PulseAudio / Bluetooth / D-Bus.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
+Environment=LLM_LOCAL_DIR=/home/mdelsinne/models/llm-local
+ExecStart=/usr/bin/python3 /home/mdelsinne/pidog/extensions/pidog-sound/pidog_sound.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=10
+# L'agent vocal et le daemon lancés au réveil sont des enfants de ce service :
+# un redémarrage de pidog-sound ne doit pas les tuer.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
