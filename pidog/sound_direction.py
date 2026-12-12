@@ -40,8 +40,13 @@ class SoundDirection():
     def __init__(self, busy_pin=6):
         self.spi = spidev.SpiDev()
         self.spi.open(0, 0)
-        #
-        self.busy = InputDevice(busy_pin, pull_up=False)
+        try:
+            self.busy = InputDevice(busy_pin, pull_up=False)
+        except Exception:
+            # « GPIO busy » (pin tenu par pidog-sound) : ne pas laisser le
+            # SPI ouvert, l'init peut être retentée plus tard.
+            self.spi.close()
+            raise
 
     def read(self):
         result = self.spi.xfer2([0, 0, 0, 0, 0, 0], self.CLOCK_SPEED,

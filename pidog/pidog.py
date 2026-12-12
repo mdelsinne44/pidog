@@ -590,19 +590,33 @@ class Pidog():
         
     # ultrasonic
     def _ultrasonic_thread(self, distance_addr, lock):
-        while True:
+        # Boucle de mesure, exécutée directement par le processus sensoriel.
+        # Si le père (daemon) meurt sans nous tuer (SIGKILL), on s'arrête pour
+        # rendre le GPIO D0/D1 : sinon le prochain démarrage échoue.
+        parent_pid = os.getppid()
+        errors = 0
+        while os.getppid() == parent_pid:
             try:
                 with lock:
                     val = round(float(self.ultrasonic.read()), 2)
                     distance_addr.value = val
+                errors = 0
                 sleep(0.01)
             except Exception as e:
+                # Erreur passagère : on réessaie au lieu d'abandonner le
+                # capteur (l'ancien `break` figeait la distance à jamais).
+                errors += 1
+                if errors == 1 or errors % 100 == 0:
+                    error(f'\rultrasonic_thread except ({errors}x): {e}', flush=True)
                 sleep(0.1)
-                error(f'\rultrasonic_thread  except: {e}')
-                break
 
     # sensory_process : ultrasonic
     def sensory_process_work(self, distance_addr, lock):
+        # Le fils forké hérite des gestionnaires de signaux du père (le daemon
+        # de service intercepte SIGTERM pour un arrêt propre) : on rétablit le
+        # comportement par défaut pour que terminate() le tue vraiment.
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         try:
             debug("ultrasonic init ... ", end='', flush=True)
             echo = Pin('D0')
@@ -615,12 +629,14 @@ class Pidog():
             error("fail")
             raise ValueError(e)
 
+        # La boucle tourne dans le processus lui-même, pas dans un thread :
+        # quand Pidog() est créé depuis un thread démon (cas du daemon de
+        # service, thread « pidog-init »), le thread principal du fils forké
+        # est démon, un Thread() créé ici hérite de daemon=True, et
+        # multiprocessing termine alors le fils aussitôt (code 0) : zombie,
+        # et distance figée à -1.
         if 'ultrasonic' in self.thread_list:
-            ultrasonic_thread = threading.Thread(name='ultrasonic_thread',
-                                             target=self._ultrasonic_thread,
-                                             args=(distance_addr, lock,))
-            # ultrasonic_thread.daemon = True
-            ultrasonic_thread.start()
+            self._ultrasonic_thread(distance_addr, lock)
 
     def sensory_process_start(self):
         if self.sensory_process != None:
