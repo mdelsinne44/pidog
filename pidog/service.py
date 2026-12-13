@@ -670,6 +670,11 @@ class DogService:
                 try:
                     from pidog.robot_actions import RobotActions
                     self.actions = RobotActions(dog)
+                    # Pidog() vient de placer les pattes en position « lie »
+                    # (leg_init_angles par défaut). Sans cela la posture est
+                    # inconnue et la première sieste passe par « sit » : le
+                    # chien se relevait avant de se recoucher.
+                    self.actions.posture_state = "lie"
                 except Exception as exc:
                     # Le robot reste utilisable en bas niveau, mais les
                     # actions de haut niveau seront indisponibles.
