@@ -90,7 +90,8 @@ SIT_HEAD_PITCH = float(os.getenv("PIDOG_SIT_HEAD_PITCH", "-30"))
 VOICE_LOADING_FLAG = "/tmp/pidog-voice-loading"
 WAKE_VOICE_WAIT = float(os.getenv("PIDOG_WAKE_VOICE_WAIT", "8"))
 R2D2_WAKE_SECONDS = float(os.getenv("PIDOG_R2D2_SECONDS", "4.0"))
-R2D2_WAKE_VOLUME = int(os.getenv("PIDOG_R2D2_VOLUME", "80"))
+R2D2_WAKE_VOLUME = int(os.getenv("PIDOG_R2D2_VOLUME", "100"))
+WAKE_LEGS_SPEED = int(os.getenv("PIDOG_WAKE_LEGS_SPEED", "25"))  # pattes au réveil (sous-tension)
 R2D2_WAKE_POOL = ("sing", "happy", "beep", "boop", "question", "beep", "sing")
 
 # ── Postures connues et actions motrices ─────────────────────────────────────
@@ -806,7 +807,7 @@ class RobotActions:
 
     def wake_up(self, look_yaw: Optional[float] = None, stretch: bool = True,
                 sounds: bool = True) -> Dict[str, Any]:
-        """Chorégraphie de réveil (~3,5 s) : tête, pattes et sons EN PARALLÈLE.
+        """Chorégraphie de réveil (~8 s) : tête, pattes et sons EN PARALLÈLE.
 
         Les threads tête / pattes de Pidog sont indépendants : on remplit la
         file de tête avec de petits gestes « endormis », on lance deux bips
@@ -844,16 +845,25 @@ class RobotActions:
                 current = list(getattr(dog, "leg_current_angles", None)
                                or stretch_pose)
                 dog.legs_move([stretch_pose[:4] + current[4:]],
-                              immediately=True, speed=40)
+                              immediately=True, speed=WAKE_LEGS_SPEED)
+                dog.wait_legs_done()
+                self._sleep(0.2)
                 dog.legs_move([
                     stretch_pose,
                     [-65, 70, 65, -70, -20, 64, 20, -64],
                     stretch_pose,
-                ], immediately=False, speed=50)
+                ], immediately=False, speed=WAKE_LEGS_SPEED)
                 dog.wait_legs_done()
-                self._sleep(0.15)
-                dog.legs_move([[40, 35, -40, -35, 60, 5, -60, -5], self.SIT_ANGLES],
-                              immediately=False, speed=55)
+                # Étirement -> assis : le corps remonte, 8 servos en charge.
+                # À vitesse 40-55 d'une traite, la tension du Pi chutait à cet
+                # instant (mesuré le 29/12/2026) : plus lent, et une pause
+                # entre les deux paliers pour laisser remonter la batterie.
+                self._sleep(0.3)
+                dog.legs_move([[40, 35, -40, -35, 60, 5, -60, -5]],
+                              immediately=False, speed=WAKE_LEGS_SPEED)
+                dog.wait_legs_done()
+                self._sleep(0.3)
+                dog.legs_move([self.SIT_ANGLES], immediately=False, speed=WAKE_LEGS_SPEED)
             else:
                 dog.legs_move([self.SIT_ANGLES], immediately=True, speed=35)
             dog.wait_legs_done()
