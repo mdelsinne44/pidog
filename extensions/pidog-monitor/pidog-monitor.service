@@ -1,6 +1,6 @@
 [Unit]
 Description=PiDog Monitor — diagnostic santé + réparation graduée
-Documentation=file:///home/utilisateur/pidog/extensions/pidog-monitor/README.md
+Documentation=file://@REPO@/extensions/pidog-monitor/README.md
 # PAS de After=/Wants=network-online.target : ce service diagnostique le
 # réseau, il doit donc tourner même (surtout) quand il est coupé. Avec
 # NetworkManager-wait-online, un boot sans Wi-Fi retardait le diagnostic de 30 s
@@ -8,20 +8,20 @@ Documentation=file:///home/utilisateur/pidog/extensions/pidog-monitor/README.md
 
 [Service]
 Type=oneshot
-User=utilisateur
-Group=utilisateur
-Environment=MON_BOOT_LOG=/home/utilisateur/mon-boot.log
+User=@USER@
+Group=@GROUP@
+Environment=MON_BOOT_LOG=@HOME@/mon-boot.log
 # État persistant : le budget d'essais et le compteur de reboots doivent
-# survivre à un redémarrage (créé par install.sh, inscriptible par utilisateur).
+# survivre à un redémarrage (créé par install.sh, inscriptible par l'utilisateur).
 Environment=MON_STATE_DIR=/var/lib/pidog-monitor
 # Config sensible optionnelle (MON_WIFI_SSID / MON_WIFI_PSK pour le repli
 # « provision ») : ~/.config/pidog/monitor.env, chmod 600. Le « - » rend le
 # fichier optionnel (absent = pas de repli).
-EnvironmentFile=-/home/utilisateur/.config/pidog/monitor.env
+EnvironmentFile=-@HOME@/.config/pidog/monitor.env
 # Nécessaires pour pulseaudio --start / pactl depuis le service.
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
-ExecStart=/home/utilisateur/pidog/extensions/pidog-monitor/monitor.sh check
+ExecStart=@REPO@/extensions/pidog-monitor/monitor.sh check
 # Réparations (NetworkManager/tailscaled) + IA + reboot : l'échelle complète
 # peut durer ~2 min ; le helper IA est borné à 70 s. 5 min de marge.
 TimeoutStartSec=420

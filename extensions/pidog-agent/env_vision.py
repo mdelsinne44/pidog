@@ -9,7 +9,7 @@ def bt_flip4():
                                capture_output=True, text=True).stdout
         sinks = subprocess.run(["pactl", "list", "short", "sinks"],
                                capture_output=True, text=True).stdout
-        connected = "bluez" in cards or "00_11_22_33_44_55" in cards
+        connected = "bluez" in cards
         active = any("bluez" in l or "handsfree" in l for l in sinks.splitlines())
         if connected and active:
             return "Flip 4 (JBL) connectée en Bluetooth HFP — audio actif."

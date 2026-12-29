@@ -1,6 +1,6 @@
 [Unit]
 Description=PiDog — veille sonore (double clap) et réveil
-Documentation=file:/home/utilisateur/pidog/extensions/pidog-sound/README.md
+Documentation=file:@REPO@/extensions/pidog-sound/README.md
 # Aucune dépendance réseau : la veille doit être active même sans Wi-Fi.
 # Le capteur n'utilise que SPI0 et GPIO6 ; il n'entre pas en conflit avec
 # pidog-camera.service (caméra CSI) ni avec les servos (I2C/PWM).
@@ -11,11 +11,11 @@ StartLimitBurst=10
 
 [Service]
 Type=simple
-User=utilisateur
-Group=utilisateur
-WorkingDirectory=/home/utilisateur/pidog
+User=@USER@
+Group=@GROUP@
+WorkingDirectory=@REPO@
 Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONPATH=/home/utilisateur/pidog
+Environment=PYTHONPATH=@REPO@
 # Réglages par défaut (modifiables ici) :
 Environment=PIDOG_CLAP_MAX_GAP=1.2
 Environment=PIDOG_CLAP_DEBOUNCE=0.35
@@ -36,8 +36,8 @@ Environment=PIDOG_SOUND_STREAM=1
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
-Environment=LLM_LOCAL_DIR=/home/utilisateur/models/llm-local
-ExecStart=/usr/bin/python3 /home/utilisateur/pidog/extensions/pidog-sound/pidog_sound.py
+Environment=LLM_LOCAL_DIR=@HOME@/models/llm-local
+ExecStart=/usr/bin/python3 @REPO@/extensions/pidog-sound/pidog_sound.py
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=10

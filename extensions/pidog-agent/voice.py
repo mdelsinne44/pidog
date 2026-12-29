@@ -31,6 +31,7 @@ import wave
 from collections import OrderedDict
 
 import audio_io as aio
+from personal import FLIP_ADDR
 
 MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 
@@ -74,8 +75,7 @@ CHAR_PITCH = {"naturel": 1.0, "homme": 0.90, "femme": 1.12}
 # Moteur par défaut : piper (voix neuronales) | pico (léger, instantané) | espeak
 DEFAULT_ENGINE = os.getenv("PIDOG_TTS_ENGINE", "piper").strip().lower()
 
-JBL_BT_ADDR = os.getenv("PIDOG_FLIP_ADDR", "00:11:22:33:44:55") \
-    .lower().replace(":", "_")
+JBL_BT_ADDR = FLIP_ADDR.lower().replace(":", "_") or "[0-9a-f_]+"
 _BT_RE = re.compile(r"bluez_(?:output|sink|input|source)\." + JBL_BT_ADDR
                     + r"(\.\d+)?", re.I)
 _HDMI_RE = re.compile(r"hdmi", re.I)

@@ -13,8 +13,8 @@
 
 set -u
 
-BIN=${PIDOG_LLAMA_BIN:-/home/utilisateur/src/llama.cpp/build/bin/llama-server}
-MODEL=${PIDOG_LLAMA_MODEL:-/home/utilisateur/models/llm-local/qwen2.5-0.5b-instruct-q4_k_m.gguf}
+BIN=${PIDOG_LLAMA_BIN:-$HOME/src/llama.cpp/build/bin/llama-server}
+MODEL=${PIDOG_LLAMA_MODEL:-$HOME/models/llm-local/qwen2.5-0.5b-instruct-q4_k_m.gguf}
 PORT=${PIDOG_LLAMA_PORT:-8080}
 CTX=${PIDOG_LLAMA_CTX:-1024}
 THREADS=${PIDOG_LLAMA_THREADS:-3}

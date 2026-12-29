@@ -149,7 +149,7 @@ def _norm(text: str) -> str:
 
 
 # Genre / envie détecté -> stations par ordre de préférence.
-# Règle générale : on privilégie l'ordre demandé par Camille
+# Règle générale : on privilégie l'ordre demandé par l'utilisateur
 #   nova > fip > france inter > france info
 # puis les stations spécialisées quand il n'y a pas de webradio Radio France
 # adaptée (rap/danse/rock alternatif…).

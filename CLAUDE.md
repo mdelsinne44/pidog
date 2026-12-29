@@ -4,7 +4,7 @@ Fork personnel de la bibliothèque SunFounder `pidog` (robot chien sur Raspberry
 étendu en « chien vivant » : daemon unique, agent vocal/CLI à LLM, veille au double clap, monitor.
 Langue du projet : **français** (code commenté, docs, messages de commit).
 
-## Notre devise : SIMPLE, LÉGER (et efficace)
+## Notre devise : SIMPLE, LÉGER (et efficace)… et ANONYME !
 
 **À ne jamais oublier, avant chaque ajout ou modification :**
 - **Simple** : la solution la plus simple qui marche ; pas d'option, de couche ou de fichier « au cas où ».
@@ -15,20 +15,23 @@ Langue du projet : **français** (code commenté, docs, messages de commit).
   - Travaux lourds (compilation, collecte, conversion) : un seul à la fois, avec `nice`, jamais pendant un jeu ou un film.
 - **Léger pour GitHub** : seulement nos fichiers, réglages et patches ; jamais le code source des autres (noter le dépôt et la version),
   ni binaires, ni gros fichiers.
+- **Anonyme** (propre à ce dépôt, il est PUBLIC) : rien qui désigne l'utilisateur, sa maison ou ses appareils ; que des exemples fictifs.
 
 ## Accès et environnement
 
 - **Première chose à vérifier : où tourne la session** (`hostname`). Sur `raspberrypi`, on est déjà sur le Pi :
   lancer les commandes directement, sans SSH ; les points SMB / Windows ci-dessous ne s'appliquent pas.
-- Sinon, le dépôt est édité depuis Windows via le partage SMB `\\raspberrypi\utilisateur\pidog`
-  (= `/home/utilisateur/pidog` sur le Pi).
-- **Exécuter / tester sur le Pi en SSH** : `ssh utilisateur@raspberrypi` (authentification par clé ;
-  en non-interactif : `ssh -o BatchMode=yes utilisateur@raspberrypi '<commande>'`).
+- Sinon, le dépôt est édité depuis Windows via le partage SMB `\\raspberrypi\<utilisateur>\pidog`
+  (= `~/pidog` sur le Pi).
+- **Exécuter / tester sur le Pi en SSH** : `ssh <utilisateur>@raspberrypi` (authentification par clé ;
+  en non-interactif : `ssh -o BatchMode=yes <utilisateur>@raspberrypi '<commande>'`).
 - Windows ne peut pas importer `pidog/service.py` (`fcntl`) ni le matériel : tout test réel se fait sur le Pi
   avec `python3`.
 - `sudo` : prévenir avant toute action système (service, `/etc`) ; s'il demande un mot de passe, le demander à l'utilisateur,
   ne jamais l'écrire nulle part.
-- **Dépôt public** : pas de détail d'accès ou de sécurité ici ; ils sont dans `CLAUDE.local.md` (local, jamais commité).
+- **Dépôt PUBLIC, l'utilisateur tient à son anonymat** : jamais d'adresse `*.ts.net`, IP, SSID, adresse MAC, ville, prénom,
+  identifiant ou capture caméra dans un fichier suivi ou un message de commit ; mettre un exemple fictif. Relire `git diff` sous
+  cet angle avant chaque commit. Les vrais détails sont dans `CLAUDE.local.md` (local, jamais commité).
 - Ce dépôt ne concerne **que le robot chien**. Même machine, autres dépôts : Kodi = `~/kodi`, jeux et base système du Pi = `~/RetroPie` ;
   lire leur `CLAUDE.md` avant d'y toucher. La sortie audio est commune : un changement de son d'un côté se vérifie des autres.
 - **Écrire via le partage SMB fait perdre le bit exécutable** (ex. `bin/pidog` → « Permission denied »).
@@ -47,12 +50,13 @@ pidog/                            lib SunFounder (pidog.py, walk/trot, sh3001, r
   robot_actions.py                ACTION_CATALOG / RobotActions
 extensions/pidog-agent/           agent LLM : cli/agent_cli.py (texte, function calling), stream/agent_stream.py (voix)
   tools.py, llm_providers.py      outils partagés + fournisseurs (Groq, OpenRouter, Gemini, local) avec replis
+  personal.py                     prénom, ville, enceinte : lus dans .env, jamais écrits dans le code
   memory.py                       mémoire SQLite + FTS5 (data/memory.db)
   vision.py, faces.py             caméra + description cloud ; reconnaissance faciale 100 % locale (data/faces.db)
   voice.py, stt.py                Piper TTS, Vosk/Whisper STT
   pidog_service_daemon.py         point d'entrée du daemon (lancé par `pidog start` ou pidog.service)
 extensions/pidog-sound/           service de veille : écoute le double clap (SPI0 + GPIO6) → `pidog start --wake --stream`
-~/pidog_camera.py                 flux caméra, HORS dépôt (volontaire) ; détails dans CLAUDE.local.md
+extensions/pidog-camera/           flux caméra web (port 9000, mot de passe, Tailscale) ; réglages réels dans CLAUDE.local.md
 extensions/pidog-monitor/         health-check systemd (oneshot + timer 15 min), réparations en whitelist
 extensions/pidog-servo-release/    relâche les servos au boot (copie du ~/pidog-servo-release.py installé)
 examples/, basic_examples/, test/ exemples et tests matériels SunFounder d'origine
@@ -100,8 +104,8 @@ Docs détaillées : [extensions/pidog-agent/README.md](extensions/pidog-agent/RE
   `~/.config/wireplumber/wireplumber.conf.d/50-hdmi-par-defaut.conf` (priorité du BT sous le HDMI). Ne pas faire
   `wpctl set-default` sur le BT : WirePlumber s'en souvient.
 - Écouter Kodi sur le récepteur BT : tuile « Sortie son » de Kodi, voir `~/kodi/CLAUDE.md`.
-- Récepteur : « Logitech BT Adapter » `00:11:22:33:44:66` (couplé, `trusted`), connexion tentée au boot par
-  `bt-audio-connect.service`. Éteint = « Host is down », normal. Micro / enceinte : JBL Flip 4 `00:11:22:33:44:55`
+- Récepteur : « Logitech BT Adapter » (couplé, `trusted`, adresse dans `CLAUDE.local.md`), connexion tentée au boot par
+  `bt-audio-connect.service`. Éteint = « Host is down », normal. Micro / enceinte : JBL Flip 4 (`PIDOG_FLIP_ADDR`)
   (découplée au 29/12 : pas de micro, donc pas de dialogue vocal ; un micro USB est prévu).
 - **Ne jamais ouvrir / interroger la liste des périphériques audio de Kodi** (`Settings.GetSettings`, Système > Audio)
   pendant qu'une sortie apparaît ou disparaît : Kodi 21 se bloque définitivement.

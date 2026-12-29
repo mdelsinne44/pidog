@@ -5,7 +5,7 @@ Génère une phrase d'accueil prononcée au réveil (``pidog start --wake``,
 ``pidog wake``) et stocke les faits dans la mémoire SQLite du chien.
 
 S'inspire de :
-  - pidog/extensions/pidog-agent/tools.py  (météo open-meteo, ville Paris par défaut)
+  - pidog/extensions/pidog-agent/tools.py  (météo open-meteo, ville PIDOG_CITY)
   - pidog/extensions/pidog-agent/memory.py (mémoire SQLite persistante)
   - pidog/extensions/pidog-agent/voice.py  (sortie vocale Piper/pico/espeak)
 
@@ -14,6 +14,7 @@ Aucune clé API météo n'est requise (open-meteo est gratuit et sans compte).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -38,7 +39,17 @@ PIDOG_ROOT = Path(__file__).resolve().parent.parent
 AGENT_DIR = PIDOG_ROOT / "extensions" / "pidog-agent"
 DATA_DIR = Path(os.getenv("PIDOG_DATA_DIR", "~/pidog/data")).expanduser()
 MEMORY_DB = DATA_DIR / "memory.db"
-CITY = os.getenv("PIDOG_CITY", "Paris")
+
+
+def _city() -> str:
+    """Ville de l'annonce, lue par personal.py (jamais écrite dans le code)."""
+    spec = importlib.util.spec_from_file_location("pidog_personal", AGENT_DIR / "personal.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.CITY
+
+
+CITY = _city()
 OPEN_METEO_GEO = "https://geocoding-api.open-meteo.com/v1/search"
 OPEN_METEO_FC = "https://api.open-meteo.com/v1/forecast"
 
@@ -110,7 +121,7 @@ JOKES = (
     "panier.",
     "On m'a dit : sois le changement que tu veux voir dans le monde. J'ai "
     "changé de position toutes les deux secondes.",
-    "La satire, c'est comme la pluie à Paris : ça tombe toujours au bon "
+    f"La satire, c'est comme la pluie à {CITY} : ça tombe toujours au bon "
     "moment.",
     "Je ne suis pas paresseux, je suis en mode économie d'énergie. C'est "
     "une philosophie de vie.",
@@ -121,7 +132,7 @@ JOKES = (
 )
 
 RAIN_JOKES = (
-    "La météo annonce de la pluie à Paris. Comme chaque jour depuis deux "
+    f"La météo annonce de la pluie à {CITY}. Comme chaque jour depuis deux "
     "mille ans : les dieux ont un abonnement.",
     "Il pleut. Je suis un chien robot, donc je rouille émotionnellement.",
     "Il pleut encore. À ce stade, ce n'est plus de la météo, c'est un "
@@ -355,8 +366,8 @@ def _store_announce(today: date, text: str) -> None:
             conn.close()
 
 
-def _fetch_weather_paris() -> Optional[dict]:
-    """Récupère la météo actuelle pour Paris via open-meteo (sans clé API).
+def _fetch_weather() -> Optional[dict]:
+    """Récupère la météo actuelle de CITY via open-meteo (sans clé API).
 
     Retourne dict {temp_c, conditions, wind_kmh} ou None en cas d'erreur.
     """
@@ -423,7 +434,7 @@ def _build_greeting_text(today: date) -> str:
     parts.append(f"Nous sommes le {_date_str(today)}, il est {_time_str()}")
 
     # 2. Météo « aviation » : température au sol, conditions, vent.
-    weather = _fetch_weather_paris()
+    weather = _fetch_weather()
     if weather and weather.get("temp_c") is not None:
         wind = weather.get("wind_kmh")
         wind_txt = ""
@@ -436,7 +447,7 @@ def _build_greeting_text(today: date) -> str:
         )
     else:
         parts.append(
-            "La météo de Paris est momentanément indisponible ; "
+            f"Météo de {CITY} : elle est momentanément indisponible ; "
             "je mise sur un ciel de chien"
         )
 

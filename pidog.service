@@ -4,19 +4,19 @@ After=local-fs.target sysinit.target
 
 [Service]
 Type=simple
-User=utilisateur
-Group=utilisateur
-WorkingDirectory=/home/utilisateur/pidog/extensions/pidog-agent
+User=@USER@
+Group=@GROUP@
+WorkingDirectory=@REPO@/extensions/pidog-agent
 # Aucun nettoyage de /tmp ici : le daemon lui-même supprime les fichiers
 # obsolètes APRÈS avoir pris le verrou. Sinon systemd pourrait effacer le
 # socket d'un daemon lancé manuellement par `pidog start` (double Pidog).
-ExecStart=/usr/bin/python3 /home/utilisateur/pidog/extensions/pidog-agent/pidog_service_daemon.py
+ExecStart=/usr/bin/python3 @REPO@/extensions/pidog-agent/pidog_service_daemon.py
 Restart=on-failure
 RestartSec=5s
 # control-group tue aussi le process multiprocessing (ultrason) du robot.
 KillMode=control-group
 TimeoutStopSec=20
-Environment=PYTHONPATH=/home/utilisateur/pidog
+Environment=PYTHONPATH=@REPO@
 Environment=PYTHONUNBUFFERED=1
 
 [Install]

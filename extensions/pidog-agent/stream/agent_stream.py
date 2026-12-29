@@ -22,9 +22,10 @@ Usage :  python3 agent_stream.py            (normalement lancé par `pidog start
                                              lui-même déclenché par le double clap)
 """
 import sys
-sys.path.append("/home/utilisateur")  # robot_guardian.py (hors repo)
-_AGENT_DIR = "/home/utilisateur/pidog/extensions/pidog-agent"
-_REPO_ROOT = "/home/utilisateur/pidog"
+from pathlib import Path
+sys.path.append(str(Path.home()))  # robot_guardian.py (hors repo)
+_AGENT_DIR = str(Path(__file__).resolve().parents[1])
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
 for _path in (_REPO_ROOT, _AGENT_DIR):
     if _path not in sys.path:
         sys.path.insert(0, _path)
@@ -68,6 +69,7 @@ import llm_providers as llm
 import memory
 import stt
 import tools
+from personal import CITY, FLIP_ADDR
 from action_runner import execute_action_block, extract_action_code
 
 memory.memory_init()
@@ -149,7 +151,6 @@ GROQ_KEY = os.getenv("GROQ_KEY", "")
 # Le CLI, lui, utilise LLM_MODEL_CLI (gpt-oss-120b) pour la profondeur.
 LLM_MODEL = (os.getenv("LLM_MODEL_VOICE") or os.getenv("LLM_MODEL")
              or "qwen/qwen3.8-27b")
-CITY = os.getenv("PIDOG_CITY", "Paris")
 
 # Outils accessibles à la VOIX : lecture seule uniquement (jamais shell,
 # write_file ni service_ctl — une erreur de transcription ne doit pas pouvoir
@@ -166,7 +167,7 @@ VOICE_TOOL_RESULT_CHARS = int(os.getenv("PIDOG_VOICE_TOOL_CHARS", "700"))
 VOICE_STREAM_MAX_SEC = float(os.getenv("PIDOG_VOICE_STREAM_SEC", "25"))
 VOICE_HISTORY_CHARS = int(os.getenv("PIDOG_VOICE_HISTORY_CHARS", "3000"))
 
-PIPER_BIN = os.getenv("PIPER_BIN", "/home/utilisateur/.local/bin/piper")
+PIPER_BIN = os.getenv("PIPER_BIN", str(Path.home() / ".local/bin/piper"))
 VOICE = os.getenv("VOICE", os.path.join(BASE, "fr_FR-glados-medium.onnx"))
 VOICE_JSON = VOICE + ".json"
 if not os.path.exists(VOICE_JSON):
@@ -180,7 +181,7 @@ VOSK_MODEL_DIR = os.getenv(
 # PipeWire expose bluez_output.<MAC>.N / bluez_input.<MAC>.N ; PulseAudio
 # classique expose bluez_sink.<MAC>.handsfree_head_unit. Les vrais noms sont
 # résolus au démarrage par refresh_bt_names() : ne pas les coder en dur.
-JBL_ADDR = os.getenv("PIDOG_FLIP_ADDR", "00:11:22:33:44:55").replace(":", "_")
+JBL_ADDR = FLIP_ADDR.replace(":", "_")
 JBL_SINK = f"bluez_sink.{JBL_ADDR}.handsfree_head_unit"
 JBL_SOURCE = f"bluez_source.{JBL_ADDR}.handsfree_head_unit"
 JBL_PROFILES = ("headset-head-unit", "handsfree_head_unit",

@@ -17,7 +17,7 @@ if [[ ! -f "$UNIT_SRC" ]]; then
     exit 1
 fi
 
-install -m 0644 "$UNIT_SRC" "$UNIT_DST"
+"$HERE/../../bin/render_unit.sh" "$UNIT_SRC" | install -m 0644 /dev/stdin "$UNIT_DST"
 systemctl daemon-reload
 systemctl enable pidog-sound.service
 systemctl restart pidog-sound.service

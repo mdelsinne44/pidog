@@ -20,7 +20,7 @@ Quand **deux claps** sont détectés à moins de 1,2 s d'intervalle :
    - passage en position assise **lent**, sans grand stretch (c'est ce
      stretch qui faisait pencher le chien et bouger une seule patte),
    - une fois assis seulement : annonce vocale façon « commandant de bord »
-     (date et heure, météo de Paris avec vent, éphéméride du jour, petite
+     (date et heure, météo de ta ville avec vent, éphéméride du jour, petite
      blague satirique),
    - pendant l'annonce : légers mouvements de tête (gauche, droite,
      hochement) à vitesse basse, avec retour au centre entre chaque geste,
@@ -132,7 +132,7 @@ réactions des oreilles ne comptent pas.
 ## Installation
 
 ```bash
-sudo /home/utilisateur/pidog/extensions/pidog-sound/install.sh
+sudo ~/pidog/extensions/pidog-sound/install.sh
 ```
 
 Vérification :
@@ -229,8 +229,9 @@ sudo systemctl restart pidog-sound.service
 - **Batterie.** La séquence de réveil passe par la couche d'actions sûre du
   daemon : si la tension est trop basse, le mouvement est refusé et la LED
   passe au rouge. Rechargez le PiDog avant de réessayer.
-- **Réarmement.** Après un `pidog stop`, le service réarme le capteur tout
-  seul. S'il est en pause à cause d'un daemon en erreur, arrêtez le daemon
+- **Réarmement.** Après un `pidog stop`, le service attend la fin réelle du
+  processus du daemon (il ferme son socket avant de rendre le GPIO), puis
+  réarme le capteur tout seul. S'il est en pause à cause d'un daemon en erreur, arrêtez le daemon
   avec `pidog stop` pour libérer le matériel.
 - **Caméra.** `pidog-camera.service` reste indépendant : la caméra n'est
   alimentée que lorsqu'un client regarde le flux.

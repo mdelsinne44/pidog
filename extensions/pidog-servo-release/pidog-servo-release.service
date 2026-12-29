@@ -1,14 +1,14 @@
 [Unit]
 Description=PiDog — relache les servos au demarrage (PWM=0)
-Documentation=file:/home/utilisateur/pidog-servo-release.py
+Documentation=file:@HOME@/pidog-servo-release.py
 After=multi-user.target
 
 [Service]
 Type=oneshot
-User=utilisateur
-Group=utilisateur
-WorkingDirectory=/home/utilisateur
-ExecStart=/usr/bin/python3 /home/utilisateur/pidog-servo-release.py
+User=@USER@
+Group=@GROUP@
+WorkingDirectory=@HOME@
+ExecStart=/usr/bin/python3 @HOME@/pidog-servo-release.py
 RemainAfterExit=no
 
 [Install]

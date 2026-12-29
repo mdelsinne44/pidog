@@ -57,6 +57,7 @@ import requests
 
 import audio_io as aio
 import memory
+import personal
 import stt as stt_mod
 import tools
 from pidog_prompt import cli_prompt
@@ -214,7 +215,7 @@ _LANG_NAMES = {"fr": "français", "en": "anglais", "es": "espagnol"}
 
 
 def _reply_language(user_text: str) -> str:
-    """Langue de la réponse = langue employée par Camille (détection locale).
+    """Langue de la réponse = langue employée par l'utilisateur (détection locale).
 
     Déterministe : on ne dépend pas du modèle pour respecter la consigne, on
     l'ajoute explicitement au contexte.
@@ -239,7 +240,7 @@ def build_context(user_text: str) -> str:
     ]
     lang = _reply_language(user_text)
     if lang != "fr":
-        parts.insert(0, f"LANGUE : Camille a écrit en {_LANG_NAMES[lang]} — "
+        parts.insert(0, f"LANGUE : {personal.OWNER} a écrit en {_LANG_NAMES[lang]} — "
                         f"réponds en {_LANG_NAMES[lang]}.")
     return ("[CONTEXTE ACTUEL — résumé automatique, PAS une mesure]\n"
             + "\n".join(parts)
@@ -581,8 +582,7 @@ def _ensure_voice(sink=None, profile=None):
 
 
 def _flip_key() -> str:
-    return os.getenv("PIDOG_FLIP_ADDR", aio.DEFAULT_FLIP_ADDR) \
-        .lower().replace(":", "_")
+    return personal.FLIP_ADDR.lower().replace(":", "_")
 
 
 def _real_sources() -> list[dict]:
@@ -720,7 +720,7 @@ def _record_voice(state: dict) -> str:
     print(_color(f"🎙  écoute ({mic['desc'] or name}) — parle, "
                  "arrêt au silence…", C_CYAN), flush=True)
     # Réglages de la détection de fin de parole (voir .env) : un silence plus
-    # long évite de couper Camille au milieu d'une hésitation.
+    # long évite de couper l'utilisateur au milieu d'une hésitation.
     try:
         silence_sec = float(os.getenv("PIDOG_MIC_SILENCE_SEC", "1.3"))
     except ValueError:

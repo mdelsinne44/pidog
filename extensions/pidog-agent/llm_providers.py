@@ -144,7 +144,8 @@ TASK_TIMEOUT: Dict[str, Tuple[float, float]] = {
 # à la demande (llama_local.sh) puis arrêté après quelques minutes d'inactivité.
 _LOCAL_HEALTH = {"at": 0.0, "ok": False}
 LOCAL_SCRIPT = os.getenv("PIDOG_LLAMA_SCRIPT",
-                         "/home/utilisateur/pidog/bin/llama_local.sh")
+                         os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                      "..", "..", "bin", "llama_local.sh"))
 
 
 def _local_base() -> str:

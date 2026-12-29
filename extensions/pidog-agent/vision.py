@@ -48,6 +48,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from personal import OWNER
+
 # Bootstrap des chemins (comme tools.py) : sans ça, lancé depuis
 # extensions/pidog-agent, `import pidog` peut tomber sur une vieille copie
 # installée dans dist-packages au lieu du dépôt (~/pidog/pidog).
@@ -301,7 +303,7 @@ def _prompt(question: str, known_people: Sequence[str] = (),
         base += ("\nUne personne NON reconnue est aussi présente : décris-la "
                  "sans lui inventer d'identité.")
     if question:
-        base += f"\nQuestion de Camille : {question}"
+        base += f"\nQuestion de {OWNER} : {question}"
     return base
 
 

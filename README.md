@@ -15,6 +15,7 @@ Raspberry Pi ont leurs propres dépôts. Consignes de travail : [CLAUDE.md](CLAU
 | `extensions/pidog-agent/` | agent LLM, voix, vision, mémoire ([README](extensions/pidog-agent/README.md)) | nous |
 | `extensions/pidog-sound/` | réveil au double clap, sieste, sommeil ([README](extensions/pidog-sound/README.md)) | nous |
 | `extensions/pidog-monitor/` | contrôle de santé toutes les 15 min ([README](extensions/pidog-monitor/README.md)) | nous |
+| `extensions/pidog-camera/` | caméra à distance, avec mot de passe, par Tailscale ([README](extensions/pidog-camera/README.md)) | nous |
 | `extensions/pidog-servo-release/` | relâche les servos au démarrage du Pi | nous |
 | `sounds/`, `examples/`, `basic_examples/`, `gpt_examples/`, `test/` | sons, exemples et tests | SunFounder surtout |
 
@@ -38,13 +39,14 @@ Raspberry Pi ont leurs propres dépôts. Consignes de travail : [CLAUDE.md](CLAU
    cd ~ && git clone --depth 1 https://github.com/mdelsinne44/pidog.git && cd pidog && sudo python3 setup.py install
    cd ~/pidog && sudo bash i2samp.sh
    mkdir -p ~/.local/bin && ln -s ~/pidog/bin/pidog ~/.local/bin/pidog
+   sudo ln -sfn ~/pidog/bin/pidog /usr/local/bin/pidog   # remplace la commande SunFounder créée par setup.py
    ```
    En cas de blocage, suivre la
    [documentation SunFounder](https://docs.sunfounder.com/projects/pidog/en/latest/python/python_start/install_all_modules.html).
 3. Agent et voix :
    ```bash
    sudo pip install --break-system-packages vosk piper-tts python-dotenv requests sounddevice
-   cd ~/pidog/extensions/pidog-agent && cp .env.example .env && chmod 600 .env   # puis y mettre les clés
+   cd ~/pidog/extensions/pidog-agent && cp .env.example .env && chmod 600 .env   # puis y mettre les clés, ton prénom, ta ville
    ```
    Modèles à télécharger dans `extensions/pidog-agent/models/` : une voix [Piper](https://github.com/rhasspy/piper) française et
    `vosk-model-small-fr-0.22` ([Vosk](https://alphacephei.com/vosk/models)).
@@ -52,14 +54,16 @@ Raspberry Pi ont leurs propres dépôts. Consignes de travail : [CLAUDE.md](CLAU
    ```bash
    sudo ~/pidog/extensions/pidog-sound/install.sh
    ~/pidog/extensions/pidog-monitor/install.sh
+   sudo ~/pidog/extensions/pidog-camera/install.sh      # facultatif : caméra à distance
    cp ~/pidog/extensions/pidog-servo-release/pidog-servo-release.py ~/
-   sudo cp ~/pidog/extensions/pidog-servo-release/pidog-servo-release.service /etc/systemd/system/
+   ~/pidog/bin/render_unit.sh ~/pidog/extensions/pidog-servo-release/pidog-servo-release.service \
+       | sudo tee /etc/systemd/system/pidog-servo-release.service
    sudo systemctl enable pidog-servo-release
    ```
-   Les fichiers de service attendent l'utilisateur `utilisateur` : les adapter sinon.
+   Les fichiers `.service` contiennent `@USER@`, `@HOME@`, `@REPO@` : `bin/render_unit.sh` y met les vrais chemins.
 5. Vérifier : `pidog start --wake`, puis `pidog status`.
 
-À sauvegarder soi-même, car hors dépôt : `.env`, `data/`, `sounds/clips/`, `CLAUDE.local.md` et le flux caméra (`~/pidog_camera.py`).
+À sauvegarder soi-même, car hors dépôt : `.env`, `data/`, `sounds/clips/`, `CLAUDE.local.md` et `~/.config/pidog/` (identifiants de la caméra).
 
 ## Crédits
 

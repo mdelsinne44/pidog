@@ -9,7 +9,7 @@ Principes :
   * **Tout passe par le daemon** pour le matériel (`pidog.get_pidog()` est un
     proxy RPC) : aucun outil ne crée de ``Pidog()`` local.
   * **Lecture seule par défaut** pour le shell. ``PIDOG_SHELL_MODE`` vaut
-    ``readonly`` (défaut), ``off`` ou ``full`` (assumé, pour Camille).
+    ``readonly`` (défaut), ``off`` ou ``full`` (assumé, pour l'utilisateur).
   * **Jamais d'exception** : un outil retourne ``{"ok": false, "error": ...}``
     que le LLM peut lire et corriger.
 
@@ -42,6 +42,7 @@ for _path in (_REPO, _HERE):
         sys.path.insert(0, _path)
 
 import memory
+from personal import CITY as CITY_DEFAULT, OWNER
 
 try:
     import tv_display
@@ -63,7 +64,6 @@ USER_AGENT = os.getenv(
     "PIDOG_USER_AGENT",
     "Mozilla/5.0 (X11; Linux armv7l) PiDogAgent/1.0 (+https://github.com/sunfounder/pidog)",
 )
-CITY_DEFAULT = os.getenv("PIDOG_CITY", "Paris")
 
 _env_cache: Dict[str, Any] = {"at": 0.0, "value": {}}
 
@@ -131,12 +131,12 @@ TOOLS: List[Dict[str, Any]] = [
         ["unit"]),
     _fn("service_ctl",
         "start/stop/restart/status d'un service whitelist — uniquement sur "
-        "demande explicite de Camille.",
+        f"demande explicite de {OWNER}.",
         {"action": {"type": "string",
                     "enum": ["start", "stop", "restart", "status"]},
          "unit": {"type": "string"},
          "explicit": {"type": "boolean",
-                      "description": "true seulement si Camille l'a demandé"}},
+                      "description": f"true seulement si {OWNER} l'a demandé"}},
         ["action", "unit"]),
     _fn("shell",
         "Commande shell dans ~/pidog (pipes et && acceptés) : git, ls, grep, "
@@ -183,7 +183,7 @@ TOOLS: List[Dict[str, Any]] = [
         "Regarde par la caméra et décrit ce que PiDog voit : personnes, "
         "objets, pièce, lumière. Reconnaît aussi les visages enregistrés "
         "(champ people, reconnaissance LOCALE sans cloud). Nécessite le "
-        "robot ACTIF (daemon `pidog start` prêt). À utiliser dès que Camille "
+        f"robot ACTIF (daemon `pidog start` prêt). À utiliser dès que {OWNER} "
         "demande de regarder, de voir, de décrire la scène ou de dire qui "
         "est là.",
         {"question": {"type": "string",
@@ -202,7 +202,7 @@ TOOLS: List[Dict[str, Any]] = [
         "explicit=true et un prénom) ; action=forget : supprime une "
         "personne (explicit=true). N'affirme JAMAIS reconnaître quelqu'un "
         "sans avoir appelé action=who : une personne inconnue n'est pas "
-        "Camille par défaut.",
+        f"{OWNER} par défaut.",
         {"action": {"type": "string",
                     "enum": ["who", "list", "enroll", "forget"]},
          "name": {"type": "string", "description": "prénom (enroll/forget)"},
@@ -214,7 +214,7 @@ TOOLS: List[Dict[str, Any]] = [
          "replace": {"type": "boolean",
                      "description": "remplace les empreintes existantes"},
          "explicit": {"type": "boolean",
-                      "description": "true seulement si Camille a demandé "
+                      "description": f"true seulement si {OWNER} a demandé "
                                      "explicitement l'ajout ou la suppression"}},
         ["action"],
     ),
@@ -222,7 +222,7 @@ TOOLS: List[Dict[str, Any]] = [
         "tv_display",
         "Affiche sur l'écran HDMI / la TV : une illustration trouvée sur le "
         "web, une image par URL, du texte (recette, liste, note, "
-        "explication), ou ce que voit la caméra. Utilise-le dès que Camille dit "
+        f"explication), ou ce que voit la caméra. Utilise-le dès que {OWNER} dit "
         "« montre-moi », « affiche », « mets sur l'écran / la TV ». mode=image "
         "→ il trouve une illustration du sujet (ex. « manizales colombie »). "
         "mode=text → tu fournis le contenu (après web_search/fetch_url si "
@@ -469,7 +469,7 @@ def _service_ctl(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": True, "status": res["stdout"] or res["stderr"]}
     if unit in ("pidog", "pidog-sound") and not args.get("explicit"):
         return {"ok": False,
-                "error": "changement d'état refusé : Camille doit le demander "
+                "error": f"changement d'état refusé : {OWNER} doit le demander "
                          "explicitement (relancer avec explicit=true seulement "
                          "s'il l'a demandé)"}
     res = _run(["sudo", "-n", "systemctl", action, unit], timeout=20)
@@ -1048,7 +1048,7 @@ def _robot_faces(args: Dict[str, Any]) -> Dict[str, Any]:
         if action in ("enroll", "enregistre", "add"):
             if not args.get("explicit"):
                 return {"ok": False,
-                        "error": "enrôlement refusé : Camille doit le demander "
+                        "error": f"enrôlement refusé : {OWNER} doit le demander "
                                  "explicitement (explicit=true)"}
             name = str(args.get("name") or "").strip()
             if not name:
@@ -1067,7 +1067,7 @@ def _robot_faces(args: Dict[str, Any]) -> Dict[str, Any]:
         if action in ("forget", "supprime", "remove"):
             if not args.get("explicit"):
                 return {"ok": False,
-                        "error": "suppression refusée : Camille doit le "
+                        "error": f"suppression refusée : {OWNER} doit le "
                                  "demander explicitement (explicit=true)"}
             name = str(args.get("name") or "").strip()
             if not name:

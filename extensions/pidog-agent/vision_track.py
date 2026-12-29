@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vision tracking — lancé séparément, utilise le robot UNIQUEMENT via le service."""
-import sys, time, threading
-sys.path.insert(0, "/home/utilisateur/pidog")
+import os, sys, time, threading
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 dog_proxy = None
 

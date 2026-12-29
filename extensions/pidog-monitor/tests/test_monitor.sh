@@ -86,7 +86,7 @@ if [ "$1" = "-t" ] && [ "$2" = "-f" ] && [ "$3" = "DEVICE,STATE" ]; then
   exit 0
 fi
 if [ "$1" = "-t" ] && [ "$2" = "-f" ] && [ "$3" = "GENERAL.CONNECTION" ]; then
-  echo "GENERAL.CONNECTION:Livebox-Test"
+  echo "GENERAL.CONNECTION:Wifi-Test"
   exit 0
 fi
 if [ "$1" = "dev" ] && [ "$2" = "reapply" ]; then
@@ -331,11 +331,11 @@ teardown
 
 echo "10. wifi_provision (mode repair) → recrée le profil depuis SSID+clé"
 setup
-MON_WIFI_SSID=Livebox-Test MON_WIFI_PSK=secret \
+MON_WIFI_SSID=Wifi-Test MON_WIFI_PSK=secret \
     MON_DRY_RUN=0 run_mon repair wifi_provision
 check "wifi_provision exécuté" "audit_action wifi_provision"
 check "nmcli device wifi connect appelé" "grep -q 'device wifi connect' '$CALLS'"
-check "SSID passé en argument" "grep -q 'Livebox-Test' '$CALLS'"
+check "SSID passé en argument" "grep -q 'Wifi-Test' '$CALLS'"
 teardown
 
 echo "11. wifi_provision sans SSID/PSK → refus explicite, rien exécuté"

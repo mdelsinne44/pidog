@@ -11,13 +11,13 @@
 #   * désactive le service au boot (le timer suffit : plus de double exécution) ;
 #   * active le timer et lance un premier diagnostic.
 
-set -u
+set -u -o pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 STATE_DIR="${MON_STATE_DIR:-/var/lib/pidog-monitor}"
 UNIT_DIR="/etc/systemd/system"
 # Le script tourne via sudo : `id -un` vaudrait "root" et le service (User=
-# utilisateur) ne pourrait plus écrire son état. On cible l'utilisateur appelant.
+# @USER@) ne pourrait plus écrire son état. On cible l'utilisateur appelant.
 RUN_USER="${SUDO_USER:-$(id -un)}"
 RUN_GROUP="$(id -gn "$RUN_USER" 2>/dev/null || id -gn)"
 CHECK_ONLY=0
@@ -35,7 +35,7 @@ say "unités      : $UNIT_DIR"
 
 if [ "$CHECK_ONLY" = 1 ]; then
     command -v systemd-analyze >/dev/null && \
-        systemd-analyze verify "$HERE/pidog-monitor.service" "$HERE/pidog-monitor.timer" 2>&1
+        systemd-analyze verify "$UNIT_DIR/pidog-monitor.service" "$UNIT_DIR/pidog-monitor.timer" 2>&1
     "$HERE/monitor.sh" report
     exit $?
 fi
@@ -48,7 +48,8 @@ sudo chown "$RUN_USER:$RUN_GROUP" "$STATE_DIR" 2>/dev/null || true
 
 # 2. Unités.
 for unit in pidog-monitor.service pidog-monitor.timer; do
-    sudo install -m 0644 "$HERE/$unit" "$UNIT_DIR/$unit" \
+    "$HERE/../../bin/render_unit.sh" "$HERE/$unit" "$RUN_USER" \
+        | sudo install -m 0644 /dev/stdin "$UNIT_DIR/$unit" \
         || die "copie de $unit impossible"
 done
 chmod +x "$HERE/monitor.sh" "$HERE/monitor_ai.py" 2>/dev/null || true

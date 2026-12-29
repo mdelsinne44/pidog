@@ -3,7 +3,8 @@ import os
 import subprocess
 
 DEFAULT_PIPER = '/usr/local/bin/piper'
-DEFAULT_VOICE = '/home/utilisateur/pidog/extensions/pidog-agent/models/fr_FR-glados-medium.onnx'
+DEFAULT_VOICE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             'models', 'fr_FR-glados-medium.onnx')
 
 # Volume de la voix, même réglage que les sons du daemon (pidog/media_audio.py).
 VOLUME_ARG = '--volume=%d' % round(65536 * int(os.getenv('PIDOG_SOUND_VOLUME', '80')) / 100)
