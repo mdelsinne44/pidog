@@ -42,6 +42,7 @@ extensions/pidog-agent/           agent LLM : cli/agent_cli.py (texte, function 
 extensions/pidog-sound/           service de veille : écoute le double clap (SPI0 + GPIO6) → `pidog start --wake --stream`
 ~/pidog_camera.py                 flux caméra, HORS dépôt (volontaire) ; détails dans CLAUDE.local.md
 extensions/pidog-monitor/         health-check systemd (oneshot + timer 15 min), réparations en whitelist
+extensions/pidog-servo-release/    relâche les servos au boot (copie du ~/pidog-servo-release.py installé)
 examples/, basic_examples/, test/ exemples et tests matériels SunFounder d'origine
 ```
 

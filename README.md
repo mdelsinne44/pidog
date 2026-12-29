@@ -1,85 +1,67 @@
-# Pidog
+# PiDog
 
-Pidog Python library for Raspberry Pi.
+Robot chien [SunFounder PiDog](https://docs.sunfounder.com/projects/pidog/en/latest/) sur Raspberry Pi 4 + Robot HAT, étendu en
+« chien vivant » : un daemon unique, un agent texte et voix, la veille au double clap et une surveillance automatique.
 
-Quick Links:
+Fork de [sunfounder/pidog](https://github.com/sunfounder/pidog). Ce dépôt ne concerne **que le robot** ; Kodi et les jeux du même
+Raspberry Pi ont leurs propres dépôts. Consignes de travail : [CLAUDE.md](CLAUDE.md).
 
-- [Pidog](#pidog)
-  - [Docs](#docs)
-  - [Installation](#installation)
-  - [About SunFounder](#about-sunfounder)
-  - [Contact us](#contact-us)
-  - [Credit](#credit)
+## Contenu
 
-----------------------------------------------
+| Dossier | Rôle | Origine |
+|---|---|---|
+| `bin/pidog` | commande unique : `start`, `wake`, `sleep`, `stop`, `status`, `agent` | nous |
+| `pidog/` | bibliothèque du robot + daemon, réveil, son | SunFounder + nous |
+| `extensions/pidog-agent/` | agent LLM, voix, vision, mémoire ([README](extensions/pidog-agent/README.md)) | nous |
+| `extensions/pidog-sound/` | réveil au double clap, sieste, sommeil ([README](extensions/pidog-sound/README.md)) | nous |
+| `extensions/pidog-monitor/` | contrôle de santé toutes les 15 min ([README](extensions/pidog-monitor/README.md)) | nous |
+| `extensions/pidog-servo-release/` | relâche les servos au démarrage du Pi | nous |
+| `sounds/`, `examples/`, `basic_examples/`, `gpt_examples/`, `test/` | sons, exemples et tests | SunFounder surtout |
 
-## Docs
+## Dépendances
 
-- <https://docs.sunfounder.com/projects/pidog/en/latest/>
+- **Aucun autre projet n'est nécessaire.** Si Kodi ou RetroPie sont là, l'agent sait les piloter.
+- `robot-hat` et `vilib` : bibliothèques SunFounder non modifiées, à cloner chez leur auteur. Jamais recopiées ici.
+- Pas dans le dépôt : clés (`.env`), modèles de voix, mémoire et visages (`data/`), enregistrements sous droits (`sounds/clips/`).
 
-----------------------------------------------
+## Installer sur un autre Raspberry Pi
 
-## Installation
+1. Raspberry Pi OS 64 bits, I2C et SPI activés (`sudo raspi-config`), puis :
+   ```bash
+   sudo apt install -y git python3-pip python3-setuptools python3-smbus python3-spidev python3-lgpio \
+       python3-gpiozero python3-opencv sox libportaudio2 portaudio19-dev
+   ```
+2. Bibliothèques, dans cet ordre (versions utilisées : robot-hat `4556bd8`, vilib `64c1e9a`) :
+   ```bash
+   cd ~ && git clone https://github.com/sunfounder/robot-hat.git && cd robot-hat && sudo python3 setup.py install
+   cd ~ && git clone https://github.com/sunfounder/vilib.git && cd vilib && sudo python3 install.py
+   cd ~ && git clone --depth 1 https://github.com/mdelsinne44/pidog.git && cd pidog && sudo python3 setup.py install
+   cd ~/pidog && sudo bash i2samp.sh
+   mkdir -p ~/.local/bin && ln -s ~/pidog/bin/pidog ~/.local/bin/pidog
+   ```
+   En cas de blocage, suivre la
+   [documentation SunFounder](https://docs.sunfounder.com/projects/pidog/en/latest/python/python_start/install_all_modules.html).
+3. Agent et voix :
+   ```bash
+   sudo pip install --break-system-packages vosk piper-tts python-dotenv requests sounddevice
+   cd ~/pidog/extensions/pidog-agent && cp .env.example .env && chmod 600 .env   # puis y mettre les clés
+   ```
+   Modèles à télécharger dans `extensions/pidog-agent/models/` : une voix [Piper](https://github.com/rhasspy/piper) française et
+   `vosk-model-small-fr-0.22` ([Vosk](https://alphacephei.com/vosk/models)).
+4. Services :
+   ```bash
+   sudo ~/pidog/extensions/pidog-sound/install.sh
+   ~/pidog/extensions/pidog-monitor/install.sh
+   cp ~/pidog/extensions/pidog-servo-release/pidog-servo-release.py ~/
+   sudo cp ~/pidog/extensions/pidog-servo-release/pidog-servo-release.service /etc/systemd/system/
+   sudo systemctl enable pidog-servo-release
+   ```
+   Les fichiers de service attendent l'utilisateur `utilisateur` : les adapter sinon.
+5. Vérifier : `pidog start --wake`, puis `pidog status`.
 
-- <https://docs.sunfounder.com/projects/pidog/en/latest/python/python_start/install_all_modules.html>
+À sauvegarder soi-même, car hors dépôt : `.env`, `data/`, `sounds/clips/`, `CLAUDE.local.md` et le flux caméra (`~/pidog_camera.py`).
 
-### install tool
+## Crédits
 
-```bash
-sudo apt install git python3-pip python3-setuptools python3-smbus
-```
-
-### robot-hat library
-
-```bash
-cd ~/
-git clone -b v2.0 https://github.com/sunfounder/robot-hat.git
-cd robot-hat
-sudo python3 setup.py install
-
-```
-
-### vilib library
-
-```bash
-cd ~/
-git clone -b picamera2 https://github.com/sunfounder/vilib.git
-cd vilib
-sudo python3 install.py
-```
-
-### pidog library
-
-```bash
-cd ~/
-git clone https://github.com/sunfounder/pidog.git
-cd pidog
-sudo python3 setup.py install
-```
-
-### i2samp
-
-```
-cd ~/pidog
-sudo bash i2samp.sh
-```
-
-----------------------------------------------
-
-## About SunFounder
-
-SunFounder is a technology company focused on Raspberry Pi and Arduino open source community development. Committed to the promotion of open source culture, we strives to bring the fun of electronics making to people all around the world and enable everyone to be a maker. Our products include learning kits, development boards, robots, sensor modules and development tools. In addition to high quality products, SunFounder also offers video tutorials to help you make your own project. If you have interest in open source or making something cool, welcome to join us!
-
-----------------------------------------------
-
-## Contact us
-
-website:
-    www.sunfounder.com
-
-E-mail:
-    service@sunfounder.com, support@sunfounder.com
-
-## Credit
-
-Most sound effect are from [Zapsplat.com](https://www.zapsplat.com)
+Bibliothèque, matériel et exemples : [SunFounder](https://www.sunfounder.com) (licence dans [LICENSE](LICENSE)).
+La plupart des effets sonores viennent de [Zapsplat.com](https://www.zapsplat.com).
