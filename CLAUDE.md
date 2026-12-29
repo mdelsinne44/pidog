@@ -4,6 +4,14 @@ Fork personnel de la bibliothèque SunFounder `pidog` (robot chien sur Raspberry
 étendu en « chien vivant » : daemon unique, agent vocal/CLI à LLM, veille au double clap, monitor.
 Langue du projet : **français** (code commenté, docs, messages de commit).
 
+## Notre devise : SIMPLE, LÉGER (et efficace)
+
+**À ne jamais oublier, avant chaque ajout ou modification :**
+- **Simple** : la solution la plus simple qui marche ; pas d'option, de couche ou de fichier « au cas où ».
+- **Léger pour le Pi** (4, 2 Go, sans ventilateur) : pas de nouveau service ni de tâche qui se réveille souvent sans vraie nécessité ; mesurer CPU et RAM avant et après tout ajout.
+- **Léger pour GitHub** : seulement nos fichiers, réglages et patches ; jamais le code source des autres (noter le dépôt et la version),
+  ni binaires, ni gros fichiers.
+
 ## Accès et environnement
 
 - **Première chose à vérifier : où tourne la session** (`hostname`). Sur `raspberrypi`, on est déjà sur le Pi :
