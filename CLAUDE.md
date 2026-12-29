@@ -17,8 +17,8 @@ Langue du projet : **français** (code commenté, docs, messages de commit).
 - `sudo` : prévenir avant toute action système (service, `/etc`) ; s'il demande un mot de passe, le demander à l'utilisateur,
   ne jamais l'écrire nulle part.
 - **Dépôt public** : pas de détail d'accès ou de sécurité ici ; ils sont dans `CLAUDE.local.md` (local, jamais commité).
-- Kodi, skin « PiDog Thug Life » et RetroPie : autre dépôt, `~/RetroPie`, lire **`~/RetroPie/CLAUDE.md`** avant d'y toucher.
-  Même machine, même sortie audio : un changement de son d'un côté se vérifie des deux.
+- Ce dépôt ne concerne **que le robot chien**. Même machine, autres dépôts : Kodi = `~/kodi`, jeux et base système du Pi = `~/RetroPie` ;
+  lire leur `CLAUDE.md` avant d'y toucher. La sortie audio est commune : un changement de son d'un côté se vérifie des autres.
 - **Écrire via le partage SMB fait perdre le bit exécutable** (ex. `bin/pidog` → « Permission denied »).
   Après modification d'un script, restaurer sur le Pi : `git ls-files -s` montre les `100755`, puis `chmod +x`.
 - Git depuis Windows : ajouter `-c safe.directory='*'` (propriétaire du partage différent).
@@ -86,9 +86,7 @@ Docs détaillées : [extensions/pidog-agent/README.md](extensions/pidog-agent/RE
 - **HDMI = sortie par défaut, toujours**, même récepteur BT connecté :
   `~/.config/wireplumber/wireplumber.conf.d/50-hdmi-par-defaut.conf` (priorité du BT sous le HDMI). Ne pas faire
   `wpctl set-default` sur le BT : WirePlumber s'en souvient.
-- **Écouter Kodi sur le récepteur BT** : Kodi > Musique > tuile « Sortie son » (ou bouton des lecteurs musique et vidéo) ;
-  la même tuile revient sur la TV. Seul le flux de Kodi
-  est déplacé ; chaque démarrage de Kodi revient sur la TV. Code : `~/RetroPie/kodi/service/musique/sortie_audio.py`.
+- Écouter Kodi sur le récepteur BT : tuile « Sortie son » de Kodi, voir `~/kodi/CLAUDE.md`.
 - Récepteur : « Logitech BT Adapter » `00:11:22:33:44:66` (couplé, `trusted`), connexion tentée au boot par
   `bt-audio-connect.service`. Éteint = « Host is down », normal. Micro / enceinte : JBL Flip 4 `00:11:22:33:44:55`
   (découplée au 29/12 : pas de micro, donc pas de dialogue vocal ; un micro USB est prévu).
