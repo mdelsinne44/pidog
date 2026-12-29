@@ -8,7 +8,11 @@ Langue du projet : **français** (code commenté, docs, messages de commit).
 
 **À ne jamais oublier, avant chaque ajout ou modification :**
 - **Simple** : la solution la plus simple qui marche ; pas d'option, de couche ou de fichier « au cas où ».
-- **Léger pour le Pi** (4, 2 Go, sans ventilateur) : pas de nouveau service ni de tâche qui se réveille souvent sans vraie nécessité ; mesurer CPU et RAM avant et après tout ajout.
+- **Léger pour le Pi** (Pi 4, 2 Go, **sans ventilateur**) : on cherche la performance, mais **sans jamais flinguer le Pi**.
+  - Au repos, presque rien ne tourne : pas de nouveau service ni de tâche fréquente sans vraie nécessité, pas de boucle d'attente active.
+  - Mesurer **avant et après** tout ajout : `top`, `free -h`, `vcgencmd measure_temp`, `vcgencmd get_throttled`. Si ça chauffe ou si la
+    mémoire sature, on simplifie ou on renonce. Repère : viser moins de 70 °C (le Pi se bride à 80 °C).
+  - Travaux lourds (compilation, collecte, conversion) : un seul à la fois, avec `nice`, jamais pendant un jeu ou un film.
 - **Léger pour GitHub** : seulement nos fichiers, réglages et patches ; jamais le code source des autres (noter le dépôt et la version),
   ni binaires, ni gros fichiers.
 
