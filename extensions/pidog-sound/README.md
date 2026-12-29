@@ -184,6 +184,8 @@ sudo systemctl restart pidog-sound.service
 | `PIDOG_CLAP_REQUIRED` | `2` | nombre de claps requis (minimum 2) |
 | `PIDOG_SOUND_GRACE` | `6.0` | ignore les bruits des premières secondes |
 | `PIDOG_SOUND_POLL` | `0.03` | période d'écoute (s) |
+| `PIDOG_IGNORE_MEDIA` | `1` | ignorer claps et sons tant que le Pi joue du son (Kodi, jeu…) ; vaut aussi pour le daemon |
+| `PIDOG_SOUND_VOLUME` | `80` | volume (%) des sons et de la voix du chien (daemon, agent) |
 | `PIDOG_SOUND_RETRY` | `10` | attente avant nouvel essai capteur (s) |
 | `PIDOG_SOUND_IDLE_POLL` | `3` | période de surveillance du daemon (s) |
 | `PIDOG_START_TIMEOUT` | `180` | budget max pour `pidog start --wake` (s) |
@@ -193,8 +195,9 @@ sudo systemctl restart pidog-sound.service
 | `PIDOG_SOUND_STREAM` | `1` | lancer l'agent vocal au réveil par double clap |
 | `PIDOG_STOP_TIMEOUT` | `90` | budget max pour `pidog stop` (s) |
 | `PIDOG_WAKE_STRETCH` | `always` | étirement au réveil : `always`, `daily`, `never` |
+| `PIDOG_WAKE_LEGS_SPEED` | `25` | vitesse des pattes pendant l'étirement ; plus haut = risque de sous-tension |
 | `PIDOG_WAKE_VOICE_WAIT` | `8` | attente max de la fin du chargement de la voix avant l'étirement (s) |
-| `PIDOG_R2D2_SECONDS` / `PIDOG_R2D2_VOLUME` | `4` / `80` | durée et volume de la phrase R2D2 du réveil |
+| `PIDOG_R2D2_SECONDS` / `PIDOG_R2D2_VOLUME` | `4` / `100` | durée et volume de la phrase R2D2 du réveil (relatif à `PIDOG_SOUND_VOLUME`) |
 | `PIDOG_SOFT_INIT` | `0` | `1` = n'alimenter aucun servo à l'init (déconseillé : premier mouvement de tous les servos d'un coup) |
 | `PIDOG_HEAD_RELAX_SEC` | `1.5` | tête immobile depuis N s → PWM coupé (daemon), `0` = jamais |
 | `PIDOG_SLEEP_HEAD_PITCH` | `-20` | inclinaison de la tête en sieste / sommeil (daemon) |

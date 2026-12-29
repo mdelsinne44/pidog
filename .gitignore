@@ -54,3 +54,6 @@ notes/
 
 # Tubes de notification créés par lgpio dans le dossier courant (runtime)
 .lgd-nfy*
+
+# Notes privées de session
+CLAUDE.local.md

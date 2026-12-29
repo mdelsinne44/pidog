@@ -6,13 +6,19 @@ Langue du projet : **français** (code commenté, docs, messages de commit).
 
 ## Accès et environnement
 
-- Le dépôt est édité depuis Windows via le partage SMB `\\raspberrypi\utilisateur\pidog`
+- **Première chose à vérifier : où tourne la session** (`hostname`). Sur `raspberrypi`, on est déjà sur le Pi :
+  lancer les commandes directement, sans SSH ; les points SMB / Windows ci-dessous ne s'appliquent pas.
+- Sinon, le dépôt est édité depuis Windows via le partage SMB `\\raspberrypi\utilisateur\pidog`
   (= `/home/utilisateur/pidog` sur le Pi).
 - **Exécuter / tester sur le Pi en SSH** : `ssh utilisateur@raspberrypi` (authentification par clé ;
   en non-interactif : `ssh -o BatchMode=yes utilisateur@raspberrypi '<commande>'`).
 - Windows ne peut pas importer `pidog/service.py` (`fcntl`) ni le matériel : tout test réel se fait sur le Pi
   avec `python3`.
-- `sudo` demande un mot de passe : le demander à l'utilisateur, ne jamais l'écrire nulle part.
+- `sudo` : prévenir avant toute action système (service, `/etc`) ; s'il demande un mot de passe, le demander à l'utilisateur,
+  ne jamais l'écrire nulle part.
+- **Dépôt public** : pas de détail d'accès ou de sécurité ici ; ils sont dans `CLAUDE.local.md` (local, jamais commité).
+- Kodi, skin « PiDog Thug Life » et RetroPie : autre dépôt, `~/RetroPie`, lire **`~/RetroPie/CLAUDE.md`** avant d'y toucher.
+  Même machine, même sortie audio : un changement de son d'un côté se vérifie des deux.
 - **Écrire via le partage SMB fait perdre le bit exécutable** (ex. `bin/pidog` → « Permission denied »).
   Après modification d'un script, restaurer sur le Pi : `git ls-files -s` montre les `100755`, puis `chmod +x`.
 - Git depuis Windows : ajouter `-c safe.directory='*'` (propriétaire du partage différent).
@@ -24,6 +30,7 @@ Langue du projet : **français** (code commenté, docs, messages de commit).
 bin/pidog                         CLI unique : start [--wake --stream --look DEG] | wake | sleep | stop | status | agent cli|stream
 pidog/                            lib SunFounder (pidog.py, walk/trot, sh3001, rgb_strip…) + ajouts :
   service.py                      DogService : lock /tmp/pidog.lock, socket JSON /tmp/pidog.sock, proxy RPC
+  media_audio.py                  « le Pi joue-t-il du son ? » (oreilles, claps) + volume des sons du chien
   wake.py, greeting.py            séquence de réveil et annonce vocale (heure, météo, éphéméride)
   robot_actions.py                ACTION_CATALOG / RobotActions
 extensions/pidog-agent/           agent LLM : cli/agent_cli.py (texte, function calling), stream/agent_stream.py (voix)
@@ -33,6 +40,7 @@ extensions/pidog-agent/           agent LLM : cli/agent_cli.py (texte, function 
   voice.py, stt.py                Piper TTS, Vosk/Whisper STT
   pidog_service_daemon.py         point d'entrée du daemon (lancé par `pidog start` ou pidog.service)
 extensions/pidog-sound/           service de veille : écoute le double clap (SPI0 + GPIO6) → `pidog start --wake --stream`
+~/pidog_camera.py                 flux caméra, HORS dépôt (volontaire) ; détails dans CLAUDE.local.md
 extensions/pidog-monitor/         health-check systemd (oneshot + timer 15 min), réparations en whitelist
 examples/, basic_examples/, test/ exemples et tests matériels SunFounder d'origine
 ```
@@ -64,11 +72,44 @@ Docs détaillées : [extensions/pidog-agent/README.md](extensions/pidog-agent/RE
 - Directions de tête (testées, `tests/test_head_directions.py`) : gauche = yaw **positif**, droite = yaw négatif ;
   rotations horizontales via `head_move_raw([yaw, 0, 0])`.
 
+- **Il n'entend pas ce que le Pi joue** : le capteur TR16F064B ne donne qu'un angle, pas le son, donc aucune annulation
+  d'écho possible. Tant que Kodi, un jeu ou une radio joue (`media_audio.media_source()`), le daemon ignore les sons et
+  `pidog-sound` ignore les doubles claps. Conséquence voulue : **pas de réveil au clap pendant la musique**
+  (mettre en pause, ou `pidog wake`).
+
+### Audio (Pi, Kodi, récepteur Bluetooth)
+- Pile : PipeWire + WirePlumber (services **utilisateur**). Tout passe par PipeWire : jouer avec `paplay`, jamais `aplay`
+  (il prend la carte HDMI en direct et échoue si Kodi joue).
+- **Volumes** : sons et voix du chien **80 %** (`PIDOG_SOUND_VOLUME`), Kodi **80 %**, sorties (HDMI, BT) **100 %** ;
+  l'écoute se règle à la télécommande de la TV ou à l'ampli, pas dans Linux.
+  Le réglage est sur le flux (« PiDog » dans `pactl list sink-inputs`), donc identique en HDMI et en BT.
+- **HDMI = sortie par défaut, toujours**, même récepteur BT connecté :
+  `~/.config/wireplumber/wireplumber.conf.d/50-hdmi-par-defaut.conf` (priorité du BT sous le HDMI). Ne pas faire
+  `wpctl set-default` sur le BT : WirePlumber s'en souvient.
+- **Écouter Kodi sur le récepteur BT** : Kodi > Musique > tuile « Sortie son » (ou bouton des lecteurs musique et vidéo) ;
+  la même tuile revient sur la TV. Seul le flux de Kodi
+  est déplacé ; chaque démarrage de Kodi revient sur la TV. Code : `~/RetroPie/kodi/service/musique/sortie_audio.py`.
+- Récepteur : « Logitech BT Adapter » `00:11:22:33:44:66` (couplé, `trusted`), connexion tentée au boot par
+  `bt-audio-connect.service`. Éteint = « Host is down », normal. Micro / enceinte : JBL Flip 4 `00:11:22:33:44:55`
+  (découplée au 29/12 : pas de micro, donc pas de dialogue vocal ; un micro USB est prévu).
+- **Ne jamais ouvrir / interroger la liste des périphériques audio de Kodi** (`Settings.GetSettings`, Système > Audio)
+  pendant qu'une sortie apparaît ou disparaît : Kodi 21 se bloque définitivement.
+- Le mixeur pygame du daemon reste ouvert en permanence : garder `pre_init(48000, -16, 2, 4096)` avant `Music()`. Un petit
+  tampon impose des blocs de 5,8 ms à toute la machine → micro-coupures dans Kodi (≈ 170 erreurs/s mesurées).
+- Diagnostic : `pw-top -b -n 2` (QUANT ≥ 512, colonne ERR stable), `wpctl status`, `pactl list sink-inputs`.
+
 ### Alimentation (le Pi est alimenté par la batterie du Robot HAT)
 - Alimenter tous les servos d'un coup = sous-tension → Pi figé puis reboot. Garder l'**init officielle
   un-par-un** et réactiver les pattes une à une après une sieste.
 - Ne jamais lancer un travail CPU lourd (chargement Piper ≈ 10 s, etc.) pendant un grand mouvement de pattes.
-- Vérifier : `journalctl -k -b | grep -i undervoltage`.
+- Vérifier : `journalctl -k -b | grep -i undervoltage`, `vcgencmd get_throttled`.
+- Réveil : l'étirement à vitesse 40-55 faisait chuter la tension (corrigé le 29/12/2026 : `PIDOG_WAKE_LEGS_SPEED=25` et pauses
+  entre les paliers, dans `RobotActions.wake_up`). Ne pas remonter la vitesse sans mesurer : bit 0 de `vcgencmd get_throttled`,
+  relevé en boucle pendant le mouvement, sur au moins 5 essais (la chute est intermittente).
+- Canaux des pattes (haut / bas) : avant gauche 2 / 3, avant droite 7 / 8, arrière gauche 0 / 1, arrière droite 10 / 11.
+- Aucun servo ne renvoie sa position : `pidog start` alimente les pattes une par une droit vers la pose « couché » (pas 0), sans rien
+  vérifier. À surveiller : le servo du haut **arrière gauche (canal 0)** a semblé bloqué puis immobile par moments le 29/12/2026, puis normal.
+- Réveil **lent et doux** voulu par l'utilisateur (étirement naturel, jamais de sursaut) : garder ce rythme.
 
 ### Secrets et données personnelles
 - Clés uniquement dans `extensions/pidog-agent/.env` (600), copie de secours `.secrets` ; le code lit `os.getenv()`.
@@ -84,20 +125,33 @@ Docs détaillées : [extensions/pidog-agent/README.md](extensions/pidog-agent/RE
 pidog start --wake --stream      # démarre daemon + réveil + agent vocal
 pidog status | pidog sleep | pidog stop
 pidog agent cli --debug          # agent texte, trace dans cli/debug_trace.log
-tail -f /tmp/pidog-daemon.log    # log du daemon lancé à la main
-journalctl -u pidog-sound -f     # veille clap
+tail -f ~/.local/state/pidog/daemon.log   # log du daemon, horodaté, gardé après un reboot (1 Mo + .old)
+journalctl -u pidog-sound -f     # veille clap (journal système en mémoire : perdu au reboot)
 systemctl status pidog-monitor.timer
 
-# Tests
+# Bilan rapide de début de session
+pidog status; systemctl --failed; systemctl is-active pidog-sound pidog-camera pidog-monitor.timer
+vcgencmd measure_temp; vcgencmd get_throttled; free -h; wpctl status | head -30
+
+# Tests (un seul fichier : -p ; `python3 -m unittest tests.test_x` ne marche pas, tests/ n'est pas un paquet)
 cd ~/pidog/extensions/pidog-agent && python3 -m unittest discover -s tests -v
+cd ~/pidog/extensions/pidog-agent && python3 -m unittest discover -s tests -p "test_media_audio.py"
 ~/pidog/extensions/pidog-monitor/tests/test_monitor.sh       # hors-ligne, PATH simulé, MON_DRY_RUN=1
 ```
 
-`pidog.service` n'est pas activé au boot (lancement via `pidog start`) ; `pidog-agent-stream.service`
+Après modification de `pidog/*.py` : `pidog stop` puis `pidog start --wake` (le daemon garde l'ancien code en mémoire).
+`pidog start --wake` dure ≈ 75 s : ne pas le croire bloqué.
+
+**`pidog-sound` fait aussi la sieste et le sommeil profond**, pas seulement le clap : arrêté, le chien ne s'endort jamais seul.
+Actif au boot (réactivé le 29/12/2026) ; il n'écoute les claps **que daemon arrêté** (`pidog stop` ou sommeil profond). En sieste,
+seul « PiDog » réveille : sans micro / agent vocal, utiliser `pidog wake`, ou `pidog stop` puis double clap.
+
+`pidog.service` n'est pas installé (lancement via `pidog start`) ; `pidog-agent-stream.service`
 n'est pas installé : la voix est lancée par `bin/pidog` (`_start_stream`).
 
 ## Conventions
 
 - Commits en français, style Conventional Commits : `feat(monitor): …`, `fix(sound): …`.
 - Garder `pidog/` compatible avec l'API SunFounder d'origine ; les ajouts vont de préférence dans `extensions/`.
+- Attention aux `grep` dans `.env`, `monitor.env` et les réglages d'addons Kodi : ils contiennent des clés, masquer les valeurs.
 - Après une modification touchant au matériel, tester sur le Pi (en SSH) et vérifier l'absence de sous-tension.
