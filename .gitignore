@@ -55,5 +55,8 @@ notes/
 # Tubes de notification créés par lgpio dans le dossier courant (runtime)
 .lgd-nfy*
 
+# Identifiants de la caméra (seul le .example est commité)
+stream-credentials
+
 # Notes privées de session
 CLAUDE.local.md

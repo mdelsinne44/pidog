@@ -1,0 +1,19 @@
+[Unit]
+Description=PiDog camera — flux video web (port 9000)
+After=network-online.target
+Wants=network-online.target
+
+# @USER@, @HOME@ et @REPO@ sont remplacés par install.sh.
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@HOME@
+Environment=PYTHONUNBUFFERED=1
+# Identifiants (600), jamais dans l'unité ni dans le dépôt.
+EnvironmentFile=@HOME@/.config/pidog/stream-credentials
+ExecStart=/usr/bin/python3 @REPO@/extensions/pidog-camera/pidog_camera.py
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
