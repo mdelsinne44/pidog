@@ -29,6 +29,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from .media_audio import PAPLAY_VOLUME
+
 log = logging.getLogger("pidog.greeting")
 
 # ------------------------------------------------------------------ config --
@@ -606,7 +608,7 @@ def _say(text: str) -> bool:
         if gen.returncode == 0:
             if sink:
                 play = subprocess.run(
-                    ["paplay", f"--device={sink}", "/tmp/pidog_greeting.wav"],
+                    ["paplay", PAPLAY_VOLUME, f"--device={sink}", "/tmp/pidog_greeting.wav"],
                     timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 if play.returncode == 0:

@@ -5,6 +5,9 @@ import subprocess
 DEFAULT_PIPER = '/usr/local/bin/piper'
 DEFAULT_VOICE = '/home/utilisateur/pidog/extensions/pidog-agent/models/fr_FR-glados-medium.onnx'
 
+# Volume de la voix, même réglage que les sons du daemon (pidog/media_audio.py).
+VOLUME_ARG = '--volume=%d' % round(65536 * int(os.getenv('PIDOG_SOUND_VOLUME', '80')) / 100)
+
 def list_sinks():
     r = subprocess.run(['pactl', 'list', 'short', 'sinks'], capture_output=True, text=True)
     res = []
@@ -38,7 +41,7 @@ def play(wav, sink=None, timeout=120):
     import shutil
     player = shutil.which('paplay')
     if player:
-        cmd = [player]
+        cmd = [player, VOLUME_ARG]
         if sink:
             cmd.append(f'--device={sink}')
         cmd.append(wav)

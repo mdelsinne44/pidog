@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import os
 os.environ.setdefault("SDL_AUDIODRIVER", "pulseaudio")
+# Nom du flux dans PipeWire (volume mémorisé, reconnu par media_audio.py).
+os.environ.setdefault("SDL_AUDIO_DEVICE_APP_NAME", "PiDog")
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import sys
 from time import sleep, time, monotonic
 from multiprocessing import Process, Value, Lock
@@ -305,6 +308,11 @@ class Pidog():
 
         try:
             debug("sound_effect init ... ", end='', flush=True)
+            # Le mixeur reste ouvert en permanence : avec le tampon par défaut
+            # (512), il imposait des blocs de 5,8 ms à toute la sortie audio
+            # -> micro-coupures dans Kodi. 4096 = ~85 ms, sans effet audible.
+            import pygame
+            pygame.mixer.pre_init(48000, -16, 2, 4096)
             self.music = Music()
             debug("done")
         except:

@@ -34,21 +34,27 @@ import threading
 import time
 from pathlib import Path
 
+from . import media_audio
+
 # ── Chemins ────────────────────────────────────────────────────────────────
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCK_FILE = "/tmp/pidog.lock"
 SOCKET_PATH = "/tmp/pidog.sock"
-DAEMON_LOG = "/tmp/pidog-daemon.log"
+# Hors de /tmp (vidé au redémarrage) : c'est justement après un plantage ou une
+# sous-tension qu'on a besoin de le lire.
+DAEMON_LOG = os.path.expanduser("~/.local/state/pidog/daemon.log")
+DAEMON_LOG_MAX = 1024 * 1024     # au-delà, l'ancien devient daemon.log.old
 DAEMON_SCRIPT = str(REPO_ROOT / "extensions" / "pidog-agent" / "pidog_service_daemon.py")
 
-# ── Logging (stderr → journal systemd ou /tmp/pidog-daemon.log) ─────────────
+# ── Logging (stderr → journal systemd ou DAEMON_LOG) ─────────────
 import logging
 
 log = logging.getLogger("pidog.service")
 log.setLevel(logging.INFO)
 if not log.handlers:
     _handler = logging.StreamHandler(sys.stderr)
-    _handler.setFormatter(logging.Formatter("[pidog] %(levelname)s: %(message)s"))
+    _handler.setFormatter(logging.Formatter("%(asctime)s [pidog] %(levelname)s: %(message)s",
+                                            "%Y-%m-%d %H:%M:%S"))
     log.addHandler(_handler)
     log.propagate = False
 
@@ -542,6 +548,7 @@ class DogService:
         self.napping = False                   # sieste : couché, servos relâchés
         self._was_napping = False              # état avant la commande en cours
         self.ears_paused = False               # l'agent parle : on n'écoute pas
+        self.ears_media = None                 # application qui joue du son
         self.self_noise_until = 0.0            # il vient d'aboyer / biper
         self.last_sound = None                 # (direction, monotonic) hors bruits propres
         self.ear_turned_at = None              # tête tournée vers un son : à recentrer
@@ -684,6 +691,10 @@ class DogService:
                     dog.set_auto_stable(AUTO_STABLE)
                 except Exception:
                     pass
+                try:
+                    media_audio.apply_own_volume()
+                except Exception as exc:
+                    log.warning("volume des sons non réglé : %s", exc)
                 self.last_activity = time.monotonic()
                 self.state = "ready"
                 log.info("robot PiDog initialisé et prêt")
@@ -887,7 +898,7 @@ class DogService:
             "ok": False,
             "state": self.state,
             "error": self.last_error or "robot non initialisé",
-            "hint": "daemon actif mais robot indisponible ; consultez /tmp/pidog-daemon.log",
+            "hint": "daemon actif mais robot indisponible ; consultez " + DAEMON_LOG,
         }
 
     def _has_action(self, name):
@@ -1198,6 +1209,15 @@ class DogService:
                     calm = (now - moved_at >= EARS_QUIET_SEC
                             and now >= self.self_noise_until)
                     if calm and not self.ears_paused:
+                        # Musique, film, jeu : ce n'est pas quelqu'un qui appelle.
+                        source = media_audio.media_source()
+                        if source != self.ears_media:
+                            log.info("oreilles : %s", "ignorées, %s joue du son" % source
+                                     if source else "de nouveau attentives")
+                            self.ears_media = source
+                        if source:
+                            calm = False
+                    if calm and not self.ears_paused:
                         self.last_sound = (direction, now)   # pour « PiDog »
                     if (not self.napping and not self.ears_paused and calm
                             and now >= next_ear):
@@ -1451,6 +1471,9 @@ def start(auto_start_robot=True):
     env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONUNBUFFERED"] = "1"
     try:
+        os.makedirs(os.path.dirname(DAEMON_LOG), exist_ok=True)
+        if os.path.exists(DAEMON_LOG) and os.path.getsize(DAEMON_LOG) > DAEMON_LOG_MAX:
+            os.replace(DAEMON_LOG, DAEMON_LOG + ".old")
         log_file = open(DAEMON_LOG, "ab")
     except Exception:
         log_file = subprocess.DEVNULL

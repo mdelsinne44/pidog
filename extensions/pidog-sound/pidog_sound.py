@@ -43,6 +43,7 @@ Réglages (variables d'environnement, toutes optionnelles) :
   PIDOG_SOUND_IDLE_TIMEOUT inactivité avant la sieste (s, défaut 600, 0 = jamais)
   PIDOG_SOUND_DEEP_TIMEOUT inactivité avant le sommeil profond (s, défaut 21600, 0 = jamais)
   PIDOG_SOUND_STREAM   1 = lancer l'agent vocal au réveil (défaut 1)
+  PIDOG_IGNORE_MEDIA   1 = ignorer les claps quand le Pi joue du son (défaut 1)
   PIDOG_STOP_TIMEOUT   budget max pour `pidog stop` (s, défaut 90)
 """
 
@@ -96,6 +97,12 @@ logging.basicConfig(
     format="%(asctime)s [pidog-sound] %(levelname)s: %(message)s",
 )
 log = logging.getLogger("pidog-sound")
+
+
+def media_source():
+    """Application qui joue du son sur le Pi (Kodi, jeu...), ou None."""
+    from pidog import media_audio  # même import local que SoundDirection
+    return media_audio.media_source()
 
 
 # ── Protocole minimal du daemon (sans importer Pidog/robot_hat) ─────────────
@@ -235,6 +242,12 @@ def wait_for_double_clap(sd) -> Optional[str]:
                 last_echo = now
                 log.info("clap %d/%d (direction %s°)", count, CLAP_REQUIRED, direction)
                 if count >= CLAP_REQUIRED:
+                    source = media_source()
+                    if source:
+                        # Les percussions d'un morceau ressemblent à des claps.
+                        log.info("double clap ignoré : %s joue du son", source)
+                        count = 0
+                        continue
                     LAST_CLAP_DIRECTION = direction if isinstance(direction, int) and direction >= 0 else None
                     return "clap"
 

@@ -423,7 +423,7 @@ def _stream_piper(text, model_path, length_scale, sink=None, speaker=None):
     rate = 22050
 
     def _start(rate_value):
-        cmd = [player, "--raw", "--format=s16le",
+        cmd = [player, aio.VOLUME_ARG, "--raw", "--format=s16le",
                "--rate=%d" % rate_value, "--channels=1"]
         if sink:
             cmd.append("--device=" + sink)

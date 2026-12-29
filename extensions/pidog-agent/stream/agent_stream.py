@@ -62,6 +62,7 @@ try:
 except Exception:
     pass
 
+from audio_io import VOLUME_ARG
 import env_vision
 import llm_providers as llm
 import memory
@@ -84,7 +85,7 @@ def _reset_pidog_on_exit():
     # Coupe le micro (parec) et réinitialise le chien
     try:
         subprocess.run(["killall", "-SIGTERM", "parec"], capture_output=True)
-        subprocess.run(["killall", "-SIGTERM", "aplay"], capture_output=True)
+        subprocess.run(["killall", "-SIGTERM", "aplay", "paplay"], capture_output=True)
     except Exception:
         pass
     try:
@@ -112,7 +113,7 @@ def fix_gpio_busy():
     ce process : le chien restait sans posture init (couché/tête droite)
     à chaque démarrage du service.
     """
-    for proc in ("parec", "aplay", "mpv", "piper"):
+    for proc in ("parec", "aplay", "paplay", "mpv", "piper"):
         subprocess.run(["killall", "-SIGTERM", proc], capture_output=True)
     # WAV de synthèse orphelins d'un run précédent (fuite /tmp).
     try:
@@ -619,7 +620,7 @@ def speak_led():
 # ------------------------------------------------------------ audio route --
 def hard_reset_audio():
     """Tuer tout le monde (parec/aplay/mpv/piper) + forcer JBL + couper le sink intégré cassé."""
-    for proc in ("parec", "aplay", "mpv", "piper"):
+    for proc in ("parec", "aplay", "paplay", "mpv", "piper"):
         subprocess.run(["killall", "-SIGTERM", proc], capture_output=True)
     time.sleep(0.3)
     try:
@@ -809,8 +810,9 @@ def piper_synth(text: str, out_path: str, length_scale: float = 0.85):
 
 
 def aplay_file(path: str):
-    # Buffer généreux (-B 500 ms) : évite les underruns ALSA sur le sink BT HFP
-    subprocess.run(["aplay", "-q", "-B", "500000", path],
+    # Par PipeWire (paplay) : `aplay` prenait la carte HDMI en direct (~/.asoundrc)
+    # et échouait quand Kodi jouait. Tampon 500 ms : pas de coupures en BT HFP.
+    subprocess.run(["paplay", VOLUME_ARG, "--latency-msec=500", path],
                    capture_output=True, timeout=30)
 
 
