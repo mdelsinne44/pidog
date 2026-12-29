@@ -66,6 +66,7 @@ from typing import Optional
 PIDOG_ROOT = Path(__file__).resolve().parents[2]
 PIDOG_CLI = PIDOG_ROOT / "bin" / "pidog"
 SOCKET_PATH = "/tmp/pidog.sock"
+LOCK_PATH = "/tmp/pidog.lock"  # contient le PID du daemon
 
 if str(PIDOG_ROOT) not in sys.path:
     sys.path.insert(0, str(PIDOG_ROOT))
@@ -76,6 +77,8 @@ CLAP_DEBOUNCE = float(os.getenv("PIDOG_CLAP_DEBOUNCE", "0.35"))
 CLAP_REQUIRED = max(2, int(os.getenv("PIDOG_CLAP_REQUIRED", "2")))
 SOUND_GRACE = max(0.0, float(os.getenv("PIDOG_SOUND_GRACE", "6.0")))
 SOUND_POLL = max(0.01, float(os.getenv("PIDOG_SOUND_POLL", "0.03")))
+SENSOR_TRIES = 5          # essais rapprochés (1 s) avant l'erreur « capteur indisponible »
+EXIT_TIMEOUT = 40.0       # attente max de la fin du processus du daemon (s)
 SOUND_RETRY = max(1.0, float(os.getenv("PIDOG_SOUND_RETRY", "10.0")))
 IDLE_POLL = max(0.5, float(os.getenv("PIDOG_SOUND_IDLE_POLL", "3.0")))
 START_TIMEOUT = max(30.0, float(os.getenv("PIDOG_START_TIMEOUT", "180")))
@@ -296,6 +299,57 @@ def run_pidog_stop() -> int:
     return run_pidog_cli("stop", timeout=STOP_TIMEOUT)
 
 
+def _daemon_process(pid: Optional[int]) -> bool:
+    """True si ce PID est bien le daemon (et pas un PID réutilisé)."""
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as handle:
+            return b"pidog_service_daemon.py" in handle.read()
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _lock_pid() -> Optional[int]:
+    try:
+        with open(LOCK_PATH, encoding="ascii") as handle:
+            return int(handle.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def wait_for_daemon_exit(timeout: float = EXIT_TIMEOUT) -> bool:
+    """Attend la fin réelle du daemon. Retourne False s'il reste bloqué.
+
+    À l'arrêt, il ferme son socket AVANT de coucher le chien et de rendre SPI
+    et GPIO6 : un socket muet ne veut donc pas dire « matériel libre ». Ouvrir
+    le capteur pendant ce temps donnait « GPIO busy » à chaque `pidog stop`.
+    """
+    pid = _lock_pid()
+    deadline = time.monotonic() + timeout
+    while _daemon_process(pid) and not STOP.is_set():
+        if time.monotonic() >= deadline:
+            return False
+        state = daemon_ping(timeout=0.4)
+        if state and state.get("state") in ("ready", "starting"):
+            return True             # il était seulement lent à répondre
+        STOP.wait(0.25)
+    return True
+
+
+def open_sensor():
+    """Ouvre le capteur ; quelques essais, le GPIO est parfois rendu en retard."""
+    # Import local : au repos, on ne charge que spidev + gpiozero.
+    from pidog.sound_direction import SoundDirection
+
+    for attempt in range(1, SENSOR_TRIES + 1):
+        try:
+            return SoundDirection()
+        except Exception as exc:
+            if attempt == SENSOR_TRIES or STOP.is_set():
+                raise
+            log.debug("capteur occupé (essai %d/%d) : %s", attempt, SENSOR_TRIES, exc)
+            STOP.wait(1.0)
+
+
 # ── Surveillance du daemon ──────────────────────────────────────────────────
 def wait_for_daemon_settle(timeout: float = 120.0) -> None:
     """Attend la fin d'une initialisation en cours (évite le conflit GPIO)."""
@@ -396,14 +450,14 @@ def main() -> int:
             STOP.wait(SOUND_RETRY)
             continue
 
-        # Import local : au repos, on ne charge que spidev + gpiozero.
-        try:
-            from pidog.sound_direction import SoundDirection
+        # Socket muet mais processus vivant : le daemon est en train de s'arrêter.
+        if _daemon_process(_lock_pid()):
+            if not wait_for_daemon_exit():
+                log.warning("le daemon ne se termine pas — nouvel essai")
+            continue
 
-            # Libérer le pin BUSY (6) avant d'instancier le capteur,
-            # sinon GPIO busy → erreur "GPIO busy".
-            release_sensor(None)
-            sd = SoundDirection()
+        try:
+            sd = open_sensor()
         except Exception as exc:
             log.error("capteur sonore indisponible : %s", exc)
             STOP.wait(SOUND_RETRY)
