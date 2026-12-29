@@ -4,18 +4,26 @@ Fork personnel de la bibliothèque SunFounder `pidog` (robot chien sur Raspberry
 étendu en « chien vivant » : daemon unique, agent vocal/CLI à LLM, veille au double clap, monitor.
 Langue du projet : **français** (code commenté, docs, messages de commit).
 
-## Notre devise : SIMPLE, LÉGER (et efficace)… et ANONYME !
+## ⭐ La règle d'or
 
-**À ne jamais oublier, avant chaque ajout ou modification :**
-- **Simple** : la solution la plus simple qui marche ; pas d'option, de couche ou de fichier « au cas où ».
-- **Léger pour le Pi** (Pi 4, 2 Go, **sans ventilateur**) : on cherche la performance, mais **sans jamais flinguer le Pi**.
-  - Au repos, presque rien ne tourne : pas de nouveau service ni de tâche fréquente sans vraie nécessité, pas de boucle d'attente active.
-  - Mesurer **avant et après** tout ajout : `top`, `free -h`, `vcgencmd measure_temp`, `vcgencmd get_throttled`. Si ça chauffe ou si la
-    mémoire sature, on simplifie ou on renonce. Repère : viser moins de 70 °C (le Pi se bride à 80 °C).
-  - Travaux lourds (compilation, collecte, conversion) : un seul à la fois, avec `nice`, jamais pendant un jeu ou un film.
-- **Léger pour GitHub** : seulement nos fichiers, réglages et patches ; jamais le code source des autres (noter le dépôt et la version),
-  ni binaires, ni gros fichiers.
-- **Anonyme** (propre à ce dépôt, il est PUBLIC) : rien qui désigne l'utilisateur, sa maison ou ses appareils ; que des exemples fictifs.
+> **Simple, optimisé, performant, efficace — et anonyme.**
+> Le meilleur ajout est celui qui fait le travail avec le moins de code, de mémoire et de processeur.
+
+Elle passe avant toute autre considération. Avant chaque ajout ou modification, les cinq réponses doivent être « oui » :
+
+1. **Simple** : est-ce la solution la plus courte qui marche ? Pas d'option, de couche ni de fichier « au cas où » ; retirer vaut mieux qu'ajouter.
+2. **Optimisé** : est-ce que rien ne tourne pour rien ? Pas d'attente active ni de service de plus sans vrai besoin.
+   Au repos (sieste, sommeil), presque rien ne tourne.
+3. **Performant** : le Pi (Pi 4, 2 Go, **sans ventilateur**) reste-t-il léger et froid ? Mesurer **avant et après** : `top`, `free -h`,
+   `vcgencmd measure_temp`, `vcgencmd get_throttled`. Viser moins de 70 °C (bridage à 80 °C) ; si ça chauffe ou si la mémoire
+   sature, simplifier ou renoncer. Travaux lourds : un seul à la fois, avec `nice`, jamais pendant un jeu ou un film.
+4. **Efficace** : le besoin réel est-il rempli, et vérifié en vrai plutôt que supposé ?
+5. **Anonyme** (ce dépôt est **PUBLIC**) : rien ne désigne-t-il l'utilisateur, sa maison ou ses appareils ? Jamais de prénom, ville,
+   identifiant, adresse `*.ts.net`, IP, SSID, adresse MAC ou capture caméra, ni dans un fichier suivi, ni dans un message de commit :
+   que des exemples fictifs. Relire `git diff` sous cet angle avant chaque commit. Un push est définitif. Les vrais détails vont dans `CLAUDE.local.md` (jamais commité).
+
+Même exigence pour GitHub : seulement nos fichiers, réglages et patches ; jamais le code des autres (noter dépôt et version),
+ni binaires, ni gros fichiers.
 
 ## Accès et environnement
 
@@ -29,9 +37,6 @@ Langue du projet : **français** (code commenté, docs, messages de commit).
   avec `python3`.
 - `sudo` : prévenir avant toute action système (service, `/etc`) ; s'il demande un mot de passe, le demander à l'utilisateur,
   ne jamais l'écrire nulle part.
-- **Dépôt PUBLIC, l'utilisateur tient à son anonymat** : jamais d'adresse `*.ts.net`, IP, SSID, adresse MAC, ville, prénom,
-  identifiant ou capture caméra dans un fichier suivi ou un message de commit ; mettre un exemple fictif. Relire `git diff` sous
-  cet angle avant chaque commit. Les vrais détails sont dans `CLAUDE.local.md` (local, jamais commité).
 - Ce dépôt ne concerne **que le robot chien**. Même machine, autres dépôts : Kodi = `~/kodi`, jeux et base système du Pi = `~/RetroPie` ;
   lire leur `CLAUDE.md` avant d'y toucher. La sortie audio est commune : un changement de son d'un côté se vérifie des autres.
 - **Écrire via le partage SMB fait perdre le bit exécutable** (ex. `bin/pidog` → « Permission denied »).
