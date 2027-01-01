@@ -15,17 +15,17 @@ fi
 RUN_USER="$SUDO_USER"
 RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
 RUN_GROUP="$(id -gn "$RUN_USER")"
-CONF_DIR="$RUN_HOME/.config/pidog"
-CREDS="$CONF_DIR/stream-credentials"
+CONF_DIR="$RUN_HOME/.config/pidog-services"
+CREDS="$CONF_DIR/access"
 
 if [[ ! -e "$CREDS" ]]; then
-    [[ -d "$CONF_DIR" ]] || sudo -u "$RUN_USER" mkdir -p "$CONF_DIR"
+    [[ -d "$CONF_DIR" ]] || sudo -u "$RUN_USER" mkdir -p -m 700 "$CONF_DIR"
     PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
     install -m 0600 -o "$RUN_USER" -g "$RUN_GROUP" /dev/null "$CREDS"
     while IFS= read -r line; do
         [[ "$line" == "STREAM_PASSWORD=" ]] && line="STREAM_PASSWORD=$PASSWORD"
         printf '%s\n' "$line"
-    done < "$HERE/stream-credentials.example" >> "$CREDS"
+    done < "$HERE/access.example" >> "$CREDS"
     echo "Identifiants créés, mot de passe aléatoire à lire dans : $CREDS"
 fi
 

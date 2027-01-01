@@ -179,7 +179,7 @@ def _camera_binary() -> Optional[str]:
 SNAPSHOT_URL = os.getenv("PIDOG_CAMERA_SNAPSHOT_URL",
                          "http://127.0.0.1:9000/mjpg.jpg")
 STREAM_CREDENTIALS = os.path.expanduser(
-    os.getenv("PIDOG_STREAM_CREDENTIALS", "~/.config/pidog/stream-credentials"))
+    os.getenv("PIDOG_STREAM_CREDENTIALS", "~/.config/pidog-services/access"))
 
 
 def _stream_auth() -> Optional[Tuple[str, str]]:

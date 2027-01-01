@@ -23,13 +23,14 @@ sudo apt install -y python3-picamera2 python3-flask python3-opencv
 sudo ~/pidog/extensions/pidog-camera/install.sh
 ```
 
-Le script installe `pidog-camera.service` (lancé au boot) et crée `~/.config/pidog/stream-credentials` avec un mot de passe
-aléatoire. Un fichier existant n'est jamais modifié. Voir ou changer le mot de passe :
+Le script installe `pidog-camera.service` (lancé au boot) et crée `~/.config/pidog-services/access` avec un mot de passe
+aléatoire. Un fichier existant n'est jamais modifié. Voir ou changer le mot de passe (pris en compte tout de suite) :
 
 ```bash
-nano ~/.config/pidog/stream-credentials
-sudo systemctl restart pidog-camera
+nano ~/.config/pidog-services/access
 ```
+
+Ce fichier peut servir à d'autres services du Pi : même identifiant, même mot de passe, mêmes réseaux de confiance.
 
 Essai sur le réseau de la maison : `http://<adresse-du-pi>:9000`. Cette adresse est en HTTP, donc le mot de passe y circule
 en clair : à réserver à un réseau de confiance.
@@ -46,6 +47,7 @@ Installer Tailscale sur le Pi ([guide](https://tailscale.com/download/linux)), p
 ```bash
 sudo tailscale serve --bg 9000      # privé
 sudo tailscale funnel --bg 9000     # public
+sudo tailscale funnel --bg --set-path=/camera 9000   # ou sous un chemin, pour laisser la racine à un autre service
 tailscale funnel status             # affiche l'adresse, du type https://mon-pi.exemple.ts.net
 ```
 
@@ -69,18 +71,20 @@ sudo tailscale funnel reset
 
 1. Fabriquer un sujet impossible à deviner : `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'`.
 2. S'y abonner dans l'application [ntfy](https://ntfy.sh).
-3. Ajouter `NTFY_TOPIC=<le sujet>` dans `stream-credentials`, puis redémarrer le service.
+3. Ajouter `NTFY_TOPIC=<le sujet>` dans `~/.config/pidog/camera.env`, puis redémarrer le service.
 
 Le sujet est un secret : qui le connaît lit les alertes. Elles contiennent l'adresse IP du visiteur, jamais d'image, et passent
 par le serveur ntfy.sh (`NTFY_SERVER` pour en utiliser un autre).
 
 ## Réglages
 
-Dans `stream-credentials`, puis `sudo systemctl restart pidog-camera`.
+Accès, dans `~/.config/pidog-services/access`, sans redémarrage : `STREAM_USER`, `STREAM_PASSWORD` (vide = tout est refusé) et
+`TRUSTED_NETS`, réseaux qui entrent **sans mot de passe** (ex. `192.168.0.0/16,100.64.0.0/10` : maison, invités compris, et Tailscale).
+
+Le reste, facultatif, dans `~/.config/pidog/camera.env`, puis `sudo systemctl restart pidog-camera` :
 
 | Variable | Défaut | Rôle |
 |---|---:|---|
-| `STREAM_USER` / `STREAM_PASSWORD` | `camera` / vide | identifiants ; mot de passe vide = tout est refusé |
 | `HOST` / `PORT` | `0.0.0.0` / `9000` | écoute ; `HOST=127.0.0.1` = accès par Tailscale seulement |
 | `WIDTH`, `HEIGHT`, `FPS` | `640`, `480`, `30` | image |
 | `JPEG_QUALITY` | `80` | baisser si la connexion est lente |

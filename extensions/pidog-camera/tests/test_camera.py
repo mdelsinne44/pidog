@@ -7,6 +7,7 @@ import base64
 import os
 import re
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -24,10 +25,31 @@ def basic(user, password):
     return {"Authorization": f"Basic {token}"}
 
 
+def access(user, password, *nets):
+    return mock.patch.object(cam, "_access", lambda: (user, password, [cam.ipaddress.ip_network(n) for n in nets]))
+
+
+class AccessFile(unittest.TestCase):
+    """Le fichier d'accès est relu dès qu'il change ; absent ou abîmé, tout est refusé."""
+    def test_relecture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "access")
+            with mock.patch.object(cam, "ACCESS_FILE", path):
+                self.assertEqual(cam._access(), ("", "", []))
+                for password, nets in (("un", ""), ("deux-fois", "192.0.2.0/24")):
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(f"# note\nSTREAM_USER=exemple\nSTREAM_PASSWORD={password}\nTRUSTED_NETS={nets}\n")
+                    self.assertTrue(cam._auth_ok("exemple", password))
+                    self.assertEqual(len(cam._access()[2]), 1 if nets else 0)
+                self.assertFalse(cam._auth_ok("exemple", "un"))
+                with open(path, "a", encoding="utf-8") as handle:
+                    handle.write("TRUSTED_NETS=nimporte-quoi\n")
+                self.assertFalse(cam._auth_ok("exemple", "deux-fois"))
+
+
 class Acces(unittest.TestCase):
     def setUp(self):
-        for patch in (mock.patch.object(cam, "STREAM_USER", "exemple"),
-                      mock.patch.object(cam, "STREAM_PASS", "secret-de-test"),
+        for patch in (access("exemple", "secret-de-test"),
                       mock.patch.object(cam, "lockout", cam.Lockout(3, 900, 3600))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -45,7 +67,7 @@ class Acces(unittest.TestCase):
         self.assertEqual(self.get(basic("exemple", "secret-de-test")).status_code, 200)
 
     def test_sans_mot_de_passe_configure_personne_n_entre(self):
-        with mock.patch.object(cam, "STREAM_PASS", ""):
+        with access("exemple", ""):
             self.assertEqual(self.get(basic("exemple", "")).status_code, 401)
 
     def test_blocage_par_visiteur_derriere_tailscale(self):
@@ -62,6 +84,18 @@ class Acces(unittest.TestCase):
                      addr="192.0.2.5")
         self.assertEqual(self.get(basic("exemple", "secret-de-test"),
                                   addr="192.0.2.5").status_code, 429)
+
+    def test_reseaux_de_confiance(self):
+        tailscale = {"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "moi@exemple.net"}
+        self.assertEqual(self.get(addr="192.0.2.5").status_code, 401)          # rien de configuré
+        self.assertEqual(self.get(tailscale).status_code, 401)
+        with access("exemple", "secret-de-test", "192.0.2.0/24"):
+            self.assertEqual(self.get(addr="192.0.2.5").status_code, 200)
+            self.assertEqual(self.get(addr="198.51.100.5").status_code, 401)
+            self.assertEqual(self.get(tailscale).status_code, 200)
+            self.assertEqual(self.get(tailscale, addr="192.0.2.5").status_code, 401)   # relais imité
+            self.assertEqual(self.get({"X-Forwarded-For": "192.0.2.5"}).status_code, 401)
+            self.assertEqual(self.get({**tailscale, "Tailscale-Funnel-Request": "?1"}).status_code, 401)
 
 
 class Anonymat(unittest.TestCase):

@@ -9,8 +9,8 @@ Type=simple
 User=@USER@
 WorkingDirectory=@HOME@
 Environment=PYTHONUNBUFFERED=1
-# Identifiants (600), jamais dans l'unité ni dans le dépôt.
-EnvironmentFile=@HOME@/.config/pidog/stream-credentials
+# Réglages facultatifs (image, alertes ntfy). Identifiants : ~/.config/pidog-services/access, lu par le programme.
+EnvironmentFile=-@HOME@/.config/pidog/camera.env
 ExecStart=/usr/bin/python3 @REPO@/extensions/pidog-camera/pidog_camera.py
 Restart=on-failure
 RestartSec=5s

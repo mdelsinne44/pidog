@@ -63,7 +63,7 @@ Raspberry Pi ont leurs propres dépôts. Consignes de travail : [CLAUDE.md](CLAU
    Les fichiers `.service` contiennent `@USER@`, `@HOME@`, `@REPO@` : `bin/render_unit.sh` y met les vrais chemins.
 5. Vérifier : `pidog start --wake`, puis `pidog status`.
 
-À sauvegarder soi-même, car hors dépôt : `.env`, `data/`, `sounds/clips/`, `CLAUDE.local.md` et `~/.config/pidog/` (identifiants de la caméra).
+À sauvegarder soi-même, car hors dépôt : `.env`, `data/`, `sounds/clips/`, `CLAUDE.local.md`, `~/.config/pidog-services/` (identifiants de la caméra) et `~/.config/pidog/`.
 
 ## Crédits
 

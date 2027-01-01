@@ -2,8 +2,10 @@
 """Caméra du PiDog à distance : serveur web MJPEG à la demande.
 
 - Une page (plein écran possible) et un flux MJPEG.
-- Mot de passe (HTTP Basic) sur toutes les routes : STREAM_USER / STREAM_PASSWORD.
+- Mot de passe (HTTP Basic) sur toutes les routes : STREAM_USER / STREAM_PASSWORD,
+  lus dans ACCESS_FILE, relu dès qu'il change. Un autre service peut partager ce fichier.
   Sans mot de passe configuré, personne n'entre.
+- Facultatif : TRUSTED_NETS, réseaux (maison, Tailscale) qui entrent sans mot de passe.
 - Trop de mauvais mots de passe depuis une adresse : elle est bloquée un moment
   (AUTH_MAX_FAILS / AUTH_WINDOW / AUTH_BLOCK, en secondes).
 - Notification facultative sur le téléphone par ntfy (NTFY_TOPIC, secret) :
@@ -41,8 +43,7 @@ from picamera2.outputs import FileOutput
 # ----------------------------------------------------------------- config
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "9000"))
-STREAM_USER = os.environ.get("STREAM_USER", "camera")
-STREAM_PASS = os.environ.get("STREAM_PASSWORD", "")
+ACCESS_FILE = os.path.expanduser(os.environ.get("PIDOG_ACCESS_FILE", "~/.config/pidog-services/access"))
 VFLIP = os.environ.get("VFLIP", "false").lower() in ("1", "true", "yes")
 HFLIP = os.environ.get("HFLIP", "false").lower() in ("1", "true", "yes")
 WIDTH = int(os.environ.get("WIDTH", "640"))
@@ -66,6 +67,11 @@ PAGE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PiDog · Flux vidéo</title>
+<script>
+// servie sous un chemin (/camera) : le / final fait suivre les adresses relatives
+if (!location.pathname.endsWith('/'))
+  history.replaceState(null, '', location.pathname + '/' + location.search + location.hash);
+</script>
 <style>
   html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden;
                font-family:system-ui,sans-serif; }
@@ -88,7 +94,7 @@ PAGE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-  <div id="stage"><img id="stream" src="/mjpg" alt="Flux vidéo PiDog"></div>
+  <div id="stage"><img id="stream" src="mjpg" alt="Flux vidéo PiDog"></div>
   <div id="bar">
     <span id="status" class="off">Connexion au flux…</span>
     <span id="cam"></span>
@@ -124,7 +130,7 @@ if (new URLSearchParams(location.search).has('fs') || location.hash === '#fs') {
 
 setInterval(async () => {
   try {
-    const d = await (await fetch('/api/status')).json();
+    const d = await (await fetch('api/status')).json();
     camEl.textContent = 'Caméra ' + (d.camera ? 'ON' : 'OFF') + ' · ' + d.clients + ' client(s)';
   } catch (e) {}
 }, 3000);
@@ -276,12 +282,35 @@ app = Flask(__name__)
 
 
 # ----------------------------------------------------------------- auth
+_access_cache = (None, ("", "", []))
+
+
+def _access():
+    """(user, password, trusted networks) from ACCESS_FILE, read again when it changes.
+    Missing or unreadable file: no password, no trusted network, so nobody gets in."""
+    global _access_cache
+    try:
+        st = os.stat(ACCESS_FILE)
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if stamp != _access_cache[0]:
+            with open(ACCESS_FILE, encoding="utf-8") as handle:
+                pairs = (line.strip().partition("=") for line in handle if not line.startswith("#"))
+                conf = {key.strip(): value.strip().strip("\"'") for key, _, value in pairs}
+            nets = [ipaddress.ip_network(n.strip()) for n in conf.get("TRUSTED_NETS", "").split(",") if n.strip()]
+            _access_cache = (stamp, (conf.get("STREAM_USER", ""), conf.get("STREAM_PASSWORD", ""), nets))
+    except (OSError, ValueError) as e:
+        log.error("accès : %s illisible (%s), tout est refusé", ACCESS_FILE, type(e).__name__)
+        return "", "", []
+    return _access_cache[1]
+
+
 def _auth_ok(user, pwd):
-    if not STREAM_PASS:           # no password configured: nobody gets in
+    good_user, good_pwd, _nets = _access()
+    if not good_pwd:              # no password configured: nobody gets in
         return False
     # bytes: compare_digest refuses non-ASCII str
-    ok_user = secrets.compare_digest((user or "").encode(), STREAM_USER.encode())
-    ok_pwd = secrets.compare_digest((pwd or "").encode(), STREAM_PASS.encode())
+    ok_user = secrets.compare_digest((user or "").encode(), good_user.encode())
+    ok_pwd = secrets.compare_digest((pwd or "").encode(), good_pwd.encode())
     return ok_user and ok_pwd
 
 
@@ -402,8 +431,27 @@ def _client_addr():
     return str(ip)
 
 
+def _trusted():
+    """No password: direct connection from TRUSTED_NETS, or a Tailscale account.
+    Tailscale adds X-Forwarded-For to everything it relays, and Tailscale-User-Login
+    only for its own devices (it removes a forged one coming from the Internet)."""
+    nets = _access()[2]
+    if not nets:
+        return False
+    if "X-Forwarded-For" in request.headers:
+        return (request.remote_addr == "127.0.0.1" and "Tailscale-User-Login" in request.headers
+                and "Tailscale-Funnel-Request" not in request.headers)
+    try:
+        ip = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return False
+    return any(ip in net for net in nets)
+
+
 @app.before_request
 def _require_auth():
+    if _trusted():
+        return None
     addr = _client_addr()
     left = lockout.remaining(addr)
     if left:
@@ -466,6 +514,6 @@ def api_status():
 
 if __name__ == "__main__":
     log.info("pidog-camera : démarrage (port %s)", PORT)
-    if not STREAM_PASS:
+    if not _access()[1]:
         log.warning("STREAM_PASSWORD absent : tous les accès seront refusés")
     app.run(host=HOST, port=PORT, threaded=True, debug=False)

@@ -1,0 +1,6 @@
+# Copié par install.sh dans ~/.config/pidog-services/access (droits 600), relu dès qu'il change.
+# Exemples fictifs : ne jamais mettre de vraie valeur dans ce fichier-ci.
+STREAM_USER=camera
+STREAM_PASSWORD=
+# Facultatif : réseaux qui entrent sans mot de passe (maison, invités compris ; Tailscale).
+#TRUSTED_NETS=192.168.0.0/16,100.64.0.0/10
